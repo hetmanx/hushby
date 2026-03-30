@@ -1,0 +1,286 @@
+/**
+ * Orchestrates child mode:
+ * 1. Request permissions (camera + mic)
+ * 2. Start media capture -> localStream
+ * 3. Start signaling server -> port
+ * 4. Advertise mDNS with port
+ * 5. Wait for parent to connect
+ * 6. Exchange SDP/ICE -> WebRTC connected
+ * 7. Monitor connection for disconnections
+ */
+import { useState, useEffect, useRef, useCallback } from 'react';
+import { Platform } from 'react-native';
+import type { MediaStream } from 'react-native-webrtc';
+import { WebRTCService } from '../services/WebRTCService';
+import { SignalingServer } from '../services/SignalingServer';
+import { DiscoveryAdvertiser } from '../services/DiscoveryAdvertiser';
+import { MediaService } from '../services/MediaService';
+import { useConnectionState } from './useConnectionState';
+import type { CameraFacing } from '../types/settings';
+import type { SignalingMessage } from '../types/signaling';
+import { TIMEOUTS } from '../constants';
+import { childLogger as log } from '../utils/logger';
+
+const TAG = 'useChildStation';
+
+export function useChildStation(cameraFacing: CameraFacing) {
+  const {
+    connectionInfo,
+    updatePhase,
+    updateSignalingConnected,
+    updateWebRTCState,
+    updateRemoteName,
+    updateError,
+    reset,
+  } = useConnectionState();
+
+  const [localStreamURL, setLocalStreamURL] = useState<string | null>(null);
+
+  // Service refs -- persist across re-renders
+  const webrtcRef = useRef<WebRTCService | null>(null);
+  const signalingRef = useRef<SignalingServer | null>(null);
+  const advertiserRef = useRef<DiscoveryAdvertiser | null>(null);
+  const mediaRef = useRef<MediaService | null>(null);
+  const currentClientRef = useRef<string | null>(null);
+  const graceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+
+  const startStation = useCallback(async () => {
+    log.info(TAG, 'Starting child station');
+    reset();
+
+    // 1. Start media capture
+    const media = new MediaService();
+    mediaRef.current = media;
+
+    try {
+      const stream = await media.startCapture(cameraFacing);
+      streamRef.current = stream;
+      setLocalStreamURL(stream.toURL());
+      log.info(TAG, 'Media capture started');
+    } catch (err) {
+      log.error(TAG, 'Failed to start media capture', err);
+      updatePhase('failed');
+      updateError('Camera or microphone access denied');
+      return;
+    }
+
+    // 2. Create WebRTC service
+    const webrtc = new WebRTCService({
+      onRemoteStream: () => {
+        // Child doesn't display remote stream, but note it arrived
+        log.info(TAG, 'Remote stream received (unused on child)');
+      },
+      onConnectionStateChange: (state) => {
+        log.info(TAG, `WebRTC connectionState: ${state}`);
+        updateWebRTCState({ connectionState: state });
+
+        if (state === 'connected') {
+          updatePhase('connected');
+          if (graceTimerRef.current) {
+            clearTimeout(graceTimerRef.current);
+            graceTimerRef.current = null;
+          }
+        } else if (state === 'disconnected') {
+          // Grace period before considering it a real disconnect
+          graceTimerRef.current = setTimeout(() => {
+            log.info(TAG, 'Grace period expired, connection lost');
+            webrtcRef.current?.close();
+            updatePhase('reconnecting');
+          }, TIMEOUTS.ICE_DISCONNECTED_GRACE_MS);
+        } else if (state === 'failed') {
+          webrtcRef.current?.close();
+          updatePhase('failed');
+          updateError('WebRTC connection failed');
+        }
+      },
+      onIceConnectionStateChange: (state) => {
+        updateWebRTCState({ iceConnectionState: state });
+      },
+      onIceCandidate: (candidate) => {
+        // Send ICE candidate to parent via signaling
+        if (currentClientRef.current && signalingRef.current) {
+          signalingRef.current.send(currentClientRef.current, {
+            type: 'ice-candidate',
+            candidate: {
+              candidate: candidate.candidate,
+              sdpMLineIndex: candidate.sdpMLineIndex,
+              sdpMid: candidate.sdpMid,
+            },
+          });
+        }
+      },
+      onError: (error) => {
+        log.error(TAG, 'WebRTC error', error);
+      },
+    });
+    webrtcRef.current = webrtc;
+
+    // 3. Start signaling server
+    const signaling = new SignalingServer({
+      onClientConnected: async (clientId) => {
+        log.info(TAG, `Parent connected: ${clientId}`);
+        currentClientRef.current = clientId;
+        updateSignalingConnected(true);
+        updatePhase('signaling');
+
+        // Initialize WebRTC, add local tracks, and create offer
+        webrtc.initialize();
+        if (streamRef.current) {
+          webrtc.addStream(streamRef.current);
+        }
+
+        // Send ready message
+        signaling.send(clientId, {
+          type: 'ready',
+          deviceName: Platform.OS === 'ios' ? 'iPhone' : 'Android',
+        });
+
+        try {
+          const offer = await webrtc.createOffer();
+          signaling.send(clientId, {
+            type: 'offer',
+            sdp: offer.sdp,
+          });
+          updatePhase('connecting');
+        } catch (err) {
+          log.error(TAG, 'Failed to create offer', err);
+          updateError('Failed to create WebRTC offer');
+        }
+      },
+      onClientDisconnected: (clientId) => {
+        log.info(TAG, `Parent disconnected: ${clientId}`);
+        if (currentClientRef.current === clientId) {
+          currentClientRef.current = null;
+          updateSignalingConnected(false);
+          updateRemoteName(null);
+          // Keep advertising for reconnection
+          updatePhase('advertising');
+        }
+      },
+      onMessage: async (clientId, message) => {
+        await handleSignalingMessage(clientId, message);
+      },
+      onError: (error) => {
+        log.error(TAG, 'Signaling server error', error);
+      },
+      onReady: (port) => {
+        log.info(TAG, `Signaling server ready on port ${port}`);
+
+        // 4. Advertise via mDNS
+        const advertiser = new DiscoveryAdvertiser({
+          onPublished: () => {
+            log.info(TAG, 'mDNS service published');
+          },
+          onError: (err) => {
+            log.error(TAG, 'mDNS advertiser error', err);
+          },
+        });
+        advertiserRef.current = advertiser;
+        advertiser.publish(port, Platform.OS === 'ios' ? 'iPhone' : 'Android');
+        updatePhase('advertising');
+      },
+    });
+    signalingRef.current = signaling;
+
+    try {
+      await signaling.start();
+    } catch (err) {
+      log.error(TAG, 'Failed to start signaling server', err);
+      updatePhase('failed');
+      updateError('Failed to start signaling server');
+    }
+  }, [
+    cameraFacing,
+    reset,
+    updatePhase,
+    updateSignalingConnected,
+    updateWebRTCState,
+    updateRemoteName,
+    updateError,
+  ]);
+
+  const handleSignalingMessage = async (
+    clientId: string,
+    message: SignalingMessage,
+  ) => {
+    switch (message.type) {
+      case 'answer':
+        log.info(TAG, 'Received SDP answer from parent');
+        try {
+          await webrtcRef.current?.setRemoteAnswer(message.sdp);
+        } catch (err) {
+          log.error(TAG, 'Failed to set remote answer', err);
+        }
+        break;
+
+      case 'ice-candidate':
+        try {
+          await webrtcRef.current?.addIceCandidate(message.candidate);
+        } catch (err) {
+          log.error(TAG, 'Failed to add ICE candidate', err);
+        }
+        break;
+
+      case 'bye':
+        log.info(TAG, 'Parent sent bye');
+        webrtcRef.current?.close();
+        currentClientRef.current = null;
+        updatePhase('advertising');
+        break;
+
+      case 'ready':
+        updateRemoteName(message.deviceName);
+        break;
+
+      default:
+        log.warn(TAG, `Unknown message type: ${(message as { type: string }).type}`);
+    }
+  };
+
+  const switchCamera = useCallback(async () => {
+    if (mediaRef.current) {
+      try {
+        await mediaRef.current.switchCameraInPlace();
+        log.info(TAG, 'Camera switched in-place');
+      } catch (err) {
+        log.error(TAG, 'Failed to switch camera', err);
+      }
+    }
+  }, []);
+
+  const stopStation = useCallback(() => {
+    log.info(TAG, 'Stopping child station');
+    if (graceTimerRef.current) {
+      clearTimeout(graceTimerRef.current);
+      graceTimerRef.current = null;
+    }
+    webrtcRef.current?.close();
+    webrtcRef.current = null;
+    signalingRef.current?.stop();
+    signalingRef.current = null;
+    advertiserRef.current?.destroy();
+    advertiserRef.current = null;
+    mediaRef.current?.stopCapture();
+    mediaRef.current = null;
+    streamRef.current = null;
+    setLocalStreamURL(null);
+    reset();
+  }, [reset]);
+
+  // Start on mount, stop on unmount
+  useEffect(() => {
+    startStation();
+    return () => {
+      stopStation();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  return {
+    connectionInfo,
+    localStreamURL,
+    switchCamera,
+    stopStation,
+  };
+}

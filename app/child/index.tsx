@@ -1,0 +1,245 @@
+/**
+ * Child Station Screen.
+ * Full-screen camera preview with overlay controls.
+ * The phone is placed in the baby's room facing the crib.
+ */
+import React, { useState, useCallback } from 'react';
+import { View, Text, Pressable, StyleSheet } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import { useRouter } from 'expo-router';
+import { VideoView } from '../../src/components/VideoView';
+import { ConnectionStatus } from '../../src/components/ConnectionStatus';
+import { IconButton } from '../../src/components/IconButton';
+import { OverlayGradient } from '../../src/components/OverlayGradient';
+import { useChildStation } from '../../src/hooks/useChildStation';
+import { usePermissions } from '../../src/hooks/usePermissions';
+import { useSettings } from '../../src/hooks/useSettings';
+import { theme, spacing, typography } from '../../src/constants';
+import type { CameraFacing } from '../../src/types/settings';
+
+export default function ChildStationScreen() {
+  const router = useRouter();
+  const { settings, setCameraFacing, clearMode } = useSettings();
+  const permissions = usePermissions();
+  const { connectionInfo, localStreamURL, switchCamera } =
+    useChildStation(settings.cameraFacing);
+
+  const [permissionsRequested, setPermissionsRequested] = useState(false);
+
+  const handleRequestPermissions = useCallback(async () => {
+    await permissions.request();
+    setPermissionsRequested(true);
+  }, [permissions]);
+
+  const handleFlipCamera = useCallback(async () => {
+    const newFacing: CameraFacing =
+      settings.cameraFacing === 'front' ? 'back' : 'front';
+    setCameraFacing(newFacing);
+    await switchCamera();
+  }, [settings.cameraFacing, setCameraFacing, switchCamera]);
+
+  const handleChangeMode = useCallback(() => {
+    clearMode();
+    router.replace('/');
+  }, [clearMode, router]);
+
+  // Show permission request screen if not granted
+  if (!permissions.state.allGranted && !permissionsRequested) {
+    return (
+      <SafeAreaView style={styles.permissionContainer}>
+        <Text style={styles.permissionTitle}>Camera & Microphone Access</Text>
+        <Text style={styles.permissionText}>
+          Hushby needs camera and microphone access to stream to the parent
+          device.
+        </Text>
+        <Pressable style={styles.permissionButton} onPress={handleRequestPermissions}>
+          <Text style={styles.permissionButtonText}>Grant Access</Text>
+        </Pressable>
+      </SafeAreaView>
+    );
+  }
+
+  if (permissions.state.camera === 'denied' || permissions.state.microphone === 'denied') {
+    return (
+      <SafeAreaView style={styles.permissionContainer}>
+        <Text style={styles.permissionTitle}>Permission Denied</Text>
+        <Text style={styles.permissionText}>
+          Camera and microphone permissions are required. Please enable them in
+          Settings.
+        </Text>
+        <Pressable style={styles.permissionButton} onPress={permissions.openSettings}>
+          <Text style={styles.permissionButtonText}>Open Settings</Text>
+        </Pressable>
+        <Pressable
+          style={[styles.permissionButton, styles.secondaryButton]}
+          onPress={handleChangeMode}
+        >
+          <Text style={styles.secondaryButtonText}>Change Mode</Text>
+        </Pressable>
+      </SafeAreaView>
+    );
+  }
+
+  const getSubStatus = () => {
+    switch (connectionInfo.phase) {
+      case 'advertising':
+        return 'Broadcasting on local network...';
+      case 'connected':
+        return connectionInfo.remoteName
+          ? `1 parent connected`
+          : '1 parent connected';
+      case 'reconnecting':
+        return 'Reconnecting...';
+      case 'failed':
+        return connectionInfo.error ?? 'Connection failed';
+      default:
+        return '';
+    }
+  };
+
+  const getMainStatus = () => {
+    switch (connectionInfo.phase) {
+      case 'advertising':
+        return 'Waiting for connection';
+      case 'connected':
+        return 'Baby is being monitored';
+      case 'reconnecting':
+        return 'Connection lost';
+      default:
+        return 'Starting...';
+    }
+  };
+
+  return (
+    <View style={styles.container}>
+      {/* Camera Preview */}
+      <View style={StyleSheet.absoluteFill}>
+        <VideoView
+          streamURL={localStreamURL}
+          objectFit="cover"
+          mirror={settings.cameraFacing === 'front'}
+          placeholder="Starting camera..."
+        />
+      </View>
+
+      {/* Top Overlay */}
+      <OverlayGradient position="top" height={120}>
+        <SafeAreaView edges={['top']}>
+          <View style={styles.topBar}>
+            <ConnectionStatus
+              phase={connectionInfo.phase}
+              remoteName={connectionInfo.remoteName}
+            />
+            <View style={styles.topRight}>
+              <IconButton
+                icon="camera-flip"
+                onPress={handleFlipCamera}
+                size={48}
+                accessibilityLabel="Flip camera"
+              />
+            </View>
+          </View>
+        </SafeAreaView>
+      </OverlayGradient>
+
+      {/* Bottom Overlay */}
+      <OverlayGradient position="bottom" height={160}>
+        <SafeAreaView edges={['bottom']} style={styles.bottomContent}>
+          <Text style={styles.monitorIcon}>{'\u{1F4FA}'}</Text>
+          <Text style={styles.mainStatus}>{getMainStatus()}</Text>
+          <Text style={styles.subStatus}>{getSubStatus()}</Text>
+          <Pressable onPress={handleChangeMode} style={styles.changeModeLink}>
+            <Text style={styles.changeModeLinkText}>Tap to change mode</Text>
+          </Pressable>
+        </SafeAreaView>
+      </OverlayGradient>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  container: {
+    flex: 1,
+    backgroundColor: theme.videoPlaceholder,
+  },
+  topBar: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingHorizontal: spacing.lg,
+    paddingTop: spacing.sm,
+  },
+  topRight: {
+    flexDirection: 'row',
+    gap: 12,
+  },
+  bottomContent: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'flex-end',
+    paddingBottom: spacing.lg,
+  },
+  monitorIcon: {
+    fontSize: 32,
+    opacity: 0.8,
+  },
+  mainStatus: {
+    ...typography.bodyLarge,
+    color: theme.textPrimary,
+    marginTop: 12,
+  },
+  subStatus: {
+    ...typography.caption,
+    color: theme.textSecondary,
+    marginTop: spacing.xs,
+  },
+  changeModeLink: {
+    marginTop: spacing.lg,
+    padding: spacing.sm,
+  },
+  changeModeLinkText: {
+    ...typography.caption,
+    color: theme.textMuted,
+  },
+  permissionContainer: {
+    flex: 1,
+    backgroundColor: theme.background,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: spacing.xl,
+  },
+  permissionTitle: {
+    ...typography.heading2,
+    color: theme.textPrimary,
+    marginBottom: spacing.md,
+    textAlign: 'center',
+  },
+  permissionText: {
+    ...typography.body,
+    color: theme.textSecondary,
+    textAlign: 'center',
+    marginBottom: spacing.xl,
+  },
+  permissionButton: {
+    backgroundColor: theme.primary,
+    paddingHorizontal: spacing.xl,
+    paddingVertical: spacing.md,
+    borderRadius: 12,
+    marginTop: spacing.md,
+    minWidth: 200,
+    alignItems: 'center',
+  },
+  permissionButtonText: {
+    ...typography.buttonLarge,
+    color: '#FFFFFF',
+  },
+  secondaryButton: {
+    backgroundColor: 'transparent',
+    borderWidth: 1,
+    borderColor: theme.border,
+  },
+  secondaryButtonText: {
+    ...typography.button,
+    color: theme.textSecondary,
+  },
+});
