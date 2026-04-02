@@ -6,6 +6,7 @@ import React, { useCallback } from 'react';
 import { View, Text, Pressable, StyleSheet, Switch } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
+import { Feather } from '@expo/vector-icons';
 import { IconButton } from '../src/components/IconButton';
 import { useSettings } from '../src/hooks/useSettings';
 import { theme, spacing, typography, borderRadius } from '../src/constants';
@@ -87,10 +88,14 @@ export default function SettingsScreen() {
 
           {/* Audio toggle */}
           <View style={styles.section}>
+            <Text style={styles.sectionLabel}>Audio</Text>
             <View style={styles.toggleRow}>
-              <Text style={styles.sectionLabel}>
-                {isChild ? 'Microphone' : 'Audio'}
-              </Text>
+              <View style={styles.toggleLabel}>
+                <Feather name="mic" size={20} color={theme.textPrimary} />
+                <Text style={styles.toggleLabelText}>
+                  {isChild ? 'Microphone' : 'Audio'}
+                </Text>
+              </View>
               <Switch
                 value={settings.audioEnabled}
                 onValueChange={setAudioEnabled}
@@ -109,6 +114,7 @@ export default function SettingsScreen() {
               style={styles.switchModeButton}
               onPress={handleSwitchMode}
             >
+              <Feather name="repeat" size={20} color={theme.primary} />
               <Text style={styles.switchModeText}>
                 {isChild
                   ? 'Switch to Parent Station'
@@ -161,6 +167,9 @@ const styles = StyleSheet.create({
   sectionLabel: {
     ...typography.caption,
     color: theme.textSecondary,
+    textTransform: 'uppercase',
+    letterSpacing: 0.8,
+    fontWeight: '600',
     marginBottom: spacing.sm,
   },
   segmented: {
@@ -192,14 +201,27 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     alignItems: 'center',
   },
+  toggleLabel: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+  },
+  toggleLabelText: {
+    ...typography.body,
+    color: theme.textPrimary,
+  },
   switchModeButton: {
+    flexDirection: 'row',
     paddingVertical: spacing.md,
     alignItems: 'center',
+    justifyContent: 'center',
+    gap: 12,
     backgroundColor: 'transparent',
   },
   switchModeText: {
     ...typography.button,
-    color: theme.secondary,
+    color: theme.primary,
+    fontWeight: '600',
   },
   about: {
     flex: 1,

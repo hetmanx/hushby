@@ -7,6 +7,7 @@ import React, { useEffect } from 'react';
 import { View, Text, StyleSheet, ActivityIndicator } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
+import { Feather } from '@expo/vector-icons';
 import { ModeCard } from '../src/components';
 import { useSettings } from '../src/hooks';
 import { theme, spacing, typography } from '../src/constants';
@@ -43,7 +44,7 @@ export default function ModeSelectionScreen() {
       <View style={styles.content}>
         {/* Header */}
         <View style={styles.header}>
-          <Text style={styles.appIcon}>{'\u{1F319}'}</Text>
+          <Feather name="moon" size={56} color={theme.primary} />
           <Text style={styles.appName}>Hushby</Text>
           <Text style={styles.tagline}>Your calm baby monitor</Text>
         </View>
@@ -51,13 +52,13 @@ export default function ModeSelectionScreen() {
         {/* Mode Cards */}
         <View style={styles.cards}>
           <ModeCard
-            icon={'\u{1F4F7}'}
+            icon="video"
             title="Child Station"
             description="Place in baby's room to stream video & audio"
             onPress={() => handleSelectMode('child')}
           />
           <ModeCard
-            icon={'\u{1F441}'}
+            icon="eye"
             title="Parent Station"
             description="Watch and listen from your phone"
             onPress={() => handleSelectMode('parent')}
@@ -92,9 +93,6 @@ const styles = StyleSheet.create({
   header: {
     alignItems: 'center',
     marginBottom: spacing.xxl,
-  },
-  appIcon: {
-    fontSize: 64,
   },
   appName: {
     ...typography.heading1,

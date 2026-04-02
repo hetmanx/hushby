@@ -3,8 +3,9 @@
  * Three concentric rings that pulse outward to indicate active searching.
  */
 import React, { useEffect, useRef } from 'react';
-import { View, Text, Animated, StyleSheet, Easing } from 'react-native';
-import { theme, borderRadius } from '../constants';
+import { View, Animated, StyleSheet, Easing } from 'react-native';
+import { MaterialCommunityIcons } from '@expo/vector-icons';
+import { theme } from '../constants';
 
 export function ScanningAnimation() {
   const outerScale = useRef(new Animated.Value(1)).current;
@@ -83,7 +84,7 @@ export function ScanningAnimation() {
       />
       {/* Center circle */}
       <View style={styles.centerCircle}>
-        <Text style={styles.centerIcon}>{'\u{1F4F6}'}</Text>
+        <MaterialCommunityIcons name="radar" size={24} color={theme.primary} />
       </View>
     </View>
   );
@@ -119,9 +120,5 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(91,138,154,0.15)',
     alignItems: 'center',
     justifyContent: 'center',
-  },
-  centerIcon: {
-    fontSize: 24,
-    color: theme.primary,
   },
 });

@@ -4,7 +4,7 @@ import { ModeCard } from '../ModeCard';
 
 describe('ModeCard', () => {
   const defaultProps = {
-    icon: '👶',
+    icon: 'video' as const,
     title: 'Child Station',
     description: 'Stream video and audio from this device',
     onPress: jest.fn(),
@@ -25,15 +25,10 @@ describe('ModeCard', () => {
       expect(screen.getByText('Stream video and audio from this device')).toBeTruthy();
     });
 
-    it('should render the icon', () => {
-      render(<ModeCard {...defaultProps} />);
-      expect(screen.getByText('👶')).toBeTruthy();
-    });
-
     it('should render with different props', () => {
       render(
         <ModeCard
-          icon="📱"
+          icon="eye"
           title="Parent Station"
           description="Watch and listen"
           onPress={jest.fn()}
@@ -41,7 +36,6 @@ describe('ModeCard', () => {
       );
       expect(screen.getByText('Parent Station')).toBeTruthy();
       expect(screen.getByText('Watch and listen')).toBeTruthy();
-      expect(screen.getByText('📱')).toBeTruthy();
     });
   });
 

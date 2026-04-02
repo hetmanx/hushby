@@ -26,6 +26,7 @@ import { OverlayGradient } from '../../src/components/OverlayGradient';
 import { useParentStation } from '../../src/hooks/useParentStation';
 import { useSettings } from '../../src/hooks/useSettings';
 import type { DiscoveredService } from '../../src/types/discovery';
+import { Feather, MaterialCommunityIcons } from '@expo/vector-icons';
 import { theme, spacing, typography, TIMEOUTS } from '../../src/constants';
 
 export default function ParentStationScreen() {
@@ -140,7 +141,7 @@ export default function ParentStationScreen() {
                     />
                     <View style={styles.stationInfo}>
                       <Text style={styles.stationName}>
-                        {connectionInfo.remoteName ?? 'Baby Station'}
+                        {connectionInfo.remoteName ?? "Baby's Room"}
                       </Text>
                       <View style={styles.qualityRow}>
                         <ConnectionStatus
@@ -149,11 +150,28 @@ export default function ParentStationScreen() {
                         />
                         <Text style={styles.qualityText}>
                           {connectionInfo.phase === 'connected'
-                            ? 'Connected'
+                            ? 'Excellent'
                             : 'Reconnecting...'}
                         </Text>
                       </View>
                     </View>
+                  </View>
+                  <View style={styles.topRight}>
+                    {/* Signal bars */}
+                    <View
+                      style={styles.signalBars}
+                      accessibilityLabel="Signal strength"
+                    >
+                      <View style={[styles.signalBar, { height: 6 }]} />
+                      <View style={[styles.signalBar, { height: 10 }]} />
+                      <View style={[styles.signalBar, { height: 16 }]} />
+                    </View>
+                    <Text style={styles.timeDisplay}>
+                      {new Date().toLocaleTimeString([], {
+                        hour: 'numeric',
+                        minute: '2-digit',
+                      })}
+                    </Text>
                   </View>
                 </View>
               </SafeAreaView>
@@ -230,7 +248,7 @@ export default function ParentStationScreen() {
             />
           ) : (
             <View style={styles.emptyState}>
-              <Text style={styles.emptyIcon}>{'\u{1F4F1}'}</Text>
+              <Feather name="smartphone" size={32} color={theme.textMuted} />
               <Text style={styles.emptyText}>No stations found yet</Text>
             </View>
           )}
@@ -238,6 +256,11 @@ export default function ParentStationScreen() {
 
         {/* Footer tip */}
         <View style={styles.tipContainer}>
+          <MaterialCommunityIcons
+            name="lightbulb-outline"
+            size={16}
+            color="#4A5F5F"
+          />
           <Text style={styles.tipText}>
             Tip: Start the child station app first
           </Text>
@@ -269,6 +292,11 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
   },
+  topRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+  },
   stationInfo: {
     marginLeft: 12,
   },
@@ -285,6 +313,21 @@ const styles = StyleSheet.create({
   qualityText: {
     ...typography.caption,
     color: theme.textSecondary,
+  },
+  signalBars: {
+    flexDirection: 'row',
+    alignItems: 'flex-end',
+    gap: 2,
+    height: 16,
+  },
+  signalBar: {
+    width: 4,
+    borderRadius: 1,
+    backgroundColor: '#4A9B6A',
+  },
+  timeDisplay: {
+    ...typography.caption,
+    color: theme.textPrimary,
   },
   bottomControls: {
     flex: 1,
@@ -324,6 +367,9 @@ const styles = StyleSheet.create({
   sectionLabel: {
     ...typography.caption,
     color: theme.textSecondary,
+    textTransform: 'uppercase',
+    letterSpacing: 0.8,
+    fontWeight: '600',
     marginBottom: 12,
   },
   deviceListContent: {
@@ -333,18 +379,16 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     marginTop: spacing.xxl,
   },
-  emptyIcon: {
-    fontSize: 32,
-    opacity: 0.5,
-  },
   emptyText: {
     ...typography.body,
     color: theme.textMuted,
     marginTop: spacing.sm,
   },
   tipContainer: {
+    flexDirection: 'column',
     marginBottom: spacing.xl,
     alignItems: 'center',
+    gap: 4,
   },
   tipText: {
     ...typography.caption,

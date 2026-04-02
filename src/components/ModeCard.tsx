@@ -5,10 +5,14 @@
  */
 import React from 'react';
 import { Pressable, View, Text, StyleSheet } from 'react-native';
+import { Feather } from '@expo/vector-icons';
+import type { ComponentProps } from 'react';
 import { theme, spacing, borderRadius, typography } from '../constants';
 
+type FeatherName = ComponentProps<typeof Feather>['name'];
+
 interface Props {
-  icon: string;
+  icon: FeatherName;
   title: string;
   description: string;
   onPress: () => void;
@@ -28,13 +32,13 @@ export function ModeCard({ icon, title, description, onPress }: Props) {
     >
       <View style={styles.row}>
         <View style={styles.iconContainer}>
-          <Text style={styles.icon}>{icon}</Text>
+          <Feather name={icon} size={28} color={theme.primary} />
         </View>
         <View style={styles.textContainer}>
           <Text style={styles.title}>{title}</Text>
           <Text style={styles.description}>{description}</Text>
         </View>
-        <Text style={styles.chevron}>{'\u203A'}</Text>
+        <Feather name="chevron-right" size={20} color="#4A5F5F" />
       </View>
     </Pressable>
   );
@@ -56,6 +60,7 @@ const styles = StyleSheet.create({
   row: {
     flexDirection: 'row',
     alignItems: 'center',
+    gap: 16,
   },
   iconContainer: {
     width: 56,
@@ -65,11 +70,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  icon: {
-    fontSize: 28,
-  },
   textContainer: {
-    marginLeft: 20,
     flex: 1,
   },
   title: {
@@ -80,10 +81,5 @@ const styles = StyleSheet.create({
     ...typography.body,
     color: theme.textSecondary,
     marginTop: spacing.xs,
-  },
-  chevron: {
-    fontSize: 24,
-    color: theme.textMuted,
-    alignSelf: 'center',
   },
 });

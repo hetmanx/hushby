@@ -1,11 +1,40 @@
 /**
  * Round semi-transparent icon button.
  * 56x56dp touch target for sleepy parents.
- * Uses text-based icon symbols instead of an icon library.
+ * Renders proper vector icons from @expo/vector-icons.
  */
 import React from 'react';
-import { Pressable, Text, StyleSheet, ViewStyle } from 'react-native';
-import { theme, borderRadius } from '../constants';
+import { Pressable, StyleSheet, ViewStyle } from 'react-native';
+import { Feather } from '@expo/vector-icons';
+import type { ComponentProps } from 'react';
+import { Ionicons } from '@expo/vector-icons';
+import { theme } from '../constants';
+
+type FeatherName = ComponentProps<typeof Feather>['name'];
+type IonName = ComponentProps<typeof Ionicons>['name'];
+
+/**
+ * Map logical icon names used in the app to actual Feather icon names.
+ * For icons not in Feather, we fall back to Ionicons via IONICONS_MAP.
+ */
+const FEATHER_MAP: Record<string, FeatherName> = {
+  'camera-flip': 'refresh-cw', // fallback, real one uses Ionicons
+  settings: 'settings',
+  'arrow-left': 'arrow-left',
+  'volume-on': 'volume-2',
+  'volume-off': 'volume-x',
+  'phone-off': 'phone-off',
+  wifi: 'wifi',
+  'chevron-right': 'chevron-right',
+  camera: 'camera',
+  eye: 'eye',
+  monitor: 'monitor',
+  info: 'info',
+};
+
+const IONICONS_MAP: Record<string, IonName> = {
+  'camera-flip': 'camera-reverse',
+};
 
 interface Props {
   icon: string;
@@ -18,22 +47,6 @@ interface Props {
   style?: ViewStyle;
 }
 
-// Simple text-based icon mapping
-const ICON_MAP: Record<string, string> = {
-  'camera-flip': '\u21C4',     // ⇄
-  'settings': '\u2699',        // ⚙
-  'arrow-left': '\u2190',      // ←
-  'volume-on': '\u{1F50A}',   // 🔊
-  'volume-off': '\u{1F507}',  // 🔇
-  'phone-off': '\u{1F4F5}',   // 📵
-  'wifi': '\u{1F4F6}',        // 📶
-  'chevron-right': '\u203A',   // ›
-  'camera': '\u{1F4F7}',      // 📷
-  'eye': '\u{1F441}',         // 👁
-  'monitor': '\u{1F4FA}',     // 📺
-  'info': '\u{2139}',         // ℹ
-};
-
 export function IconButton({
   icon,
   onPress,
@@ -45,7 +58,22 @@ export function IconButton({
   style,
 }: Props) {
   const isDanger = variant === 'danger';
-  const iconChar = ICON_MAP[icon] ?? icon;
+  const iconSize = Math.round(size * 0.43);
+  const iconColor = isDanger
+    ? '#A05050'
+    : disabled
+      ? theme.textMuted
+      : theme.textPrimary;
+
+  const renderIcon = () => {
+    if (IONICONS_MAP[icon]) {
+      return (
+        <Ionicons name={IONICONS_MAP[icon]} size={iconSize} color={iconColor} />
+      );
+    }
+    const featherName = FEATHER_MAP[icon] ?? (icon as FeatherName);
+    return <Feather name={featherName} size={iconSize} color={iconColor} />;
+  };
 
   return (
     <Pressable
@@ -71,17 +99,7 @@ export function IconButton({
         style,
       ]}
     >
-      <Text
-        style={[
-          styles.icon,
-          {
-            fontSize: size * 0.43,
-            color: disabled ? theme.textMuted : theme.textPrimary,
-          },
-        ]}
-      >
-        {iconChar}
-      </Text>
+      {renderIcon()}
     </Pressable>
   );
 }
@@ -90,8 +108,5 @@ const styles = StyleSheet.create({
   button: {
     alignItems: 'center',
     justifyContent: 'center',
-  },
-  icon: {
-    textAlign: 'center',
   },
 });

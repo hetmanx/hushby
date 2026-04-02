@@ -14,6 +14,7 @@ import { OverlayGradient } from '../../src/components/OverlayGradient';
 import { useChildStation } from '../../src/hooks/useChildStation';
 import { usePermissions } from '../../src/hooks/usePermissions';
 import { useSettings } from '../../src/hooks/useSettings';
+import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { theme, spacing, typography } from '../../src/constants';
 import type { CameraFacing } from '../../src/types/settings';
 
@@ -37,6 +38,10 @@ export default function ChildStationScreen() {
     setCameraFacing(newFacing);
     await switchCamera();
   }, [settings.cameraFacing, setCameraFacing, switchCamera]);
+
+  const handleOpenSettings = useCallback(() => {
+    router.push('/settings');
+  }, [router]);
 
   const handleChangeMode = useCallback(() => {
     clearMode();
@@ -137,6 +142,12 @@ export default function ChildStationScreen() {
                 size={48}
                 accessibilityLabel="Flip camera"
               />
+              <IconButton
+                icon="settings"
+                onPress={handleOpenSettings}
+                size={48}
+                accessibilityLabel="Settings"
+              />
             </View>
           </View>
         </SafeAreaView>
@@ -145,7 +156,7 @@ export default function ChildStationScreen() {
       {/* Bottom Overlay */}
       <OverlayGradient position="bottom" height={160}>
         <SafeAreaView edges={['bottom']} style={styles.bottomContent}>
-          <Text style={styles.monitorIcon}>{'\u{1F4FA}'}</Text>
+          <MaterialCommunityIcons name="shield-check" size={32} color={theme.primary} />
           <Text style={styles.mainStatus}>{getMainStatus()}</Text>
           <Text style={styles.subStatus}>{getSubStatus()}</Text>
           <Pressable onPress={handleChangeMode} style={styles.changeModeLink}>
@@ -178,10 +189,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'flex-end',
     paddingBottom: spacing.lg,
-  },
-  monitorIcon: {
-    fontSize: 32,
-    opacity: 0.8,
   },
   mainStatus: {
     ...typography.bodyLarge,

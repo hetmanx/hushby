@@ -4,6 +4,7 @@
  */
 import React from 'react';
 import { Pressable, View, Text, StyleSheet } from 'react-native';
+import { Feather } from '@expo/vector-icons';
 import type { DiscoveredService } from '../types/discovery';
 import { theme, spacing, borderRadius, typography } from '../constants';
 
@@ -44,7 +45,11 @@ export function DeviceCard({ service, onPress, connecting, failed }: Props) {
             },
           ]}
         >
-          <Text style={styles.icon}>{'\u{1F4F7}'}</Text>
+          <Feather
+            name="smartphone"
+            size={24}
+            color={failed ? '#A05050' : '#4A9B6A'}
+          />
         </View>
         <View style={styles.info}>
           <Text style={styles.name} numberOfLines={1}>
@@ -58,7 +63,7 @@ export function DeviceCard({ service, onPress, connecting, failed }: Props) {
                 : `${service.ip}:${service.port}`}
           </Text>
         </View>
-        <Text style={styles.arrow}>{'\u203A'}</Text>
+        <Feather name="chevron-right" size={20} color={theme.primary} />
       </View>
     </Pressable>
   );
@@ -86,9 +91,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  icon: {
-    fontSize: 24,
-  },
   info: {
     marginLeft: spacing.md,
     flex: 1,
@@ -101,9 +103,5 @@ const styles = StyleSheet.create({
     ...typography.caption,
     color: theme.textSecondary,
     marginTop: 2,
-  },
-  arrow: {
-    fontSize: 20,
-    color: theme.primary,
   },
 });
