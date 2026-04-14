@@ -16,6 +16,15 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
     backgroundColor: '#0D1117',
   },
   plugins: [
+    './plugins/withSwift5ExpoImage',
+    [
+      'expo-build-properties',
+      {
+        ios: {
+          deploymentTarget: '18.0',
+        },
+      },
+    ],
     'expo-router',
     [
       'expo-camera',

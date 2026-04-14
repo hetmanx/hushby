@@ -29,14 +29,20 @@ export class DiscoveryAdvertiser {
       this.isPublished = true;
     });
 
-    this.zeroconf.on('error', (err: Error) => {
-      log.error(TAG, 'mDNS error', err);
-      this.callbacks.onError(err);
+    this.zeroconf.on('error', (err: any) => {
+      const errorMsg = err instanceof Error ? err.message : JSON.stringify(err);
+      log.warn(TAG, `mDNS error (non-fatal): ${errorMsg}`);
+      // Don't propagate -72001 (service already registered) — we handle it by unpublishing first
+      if (errorMsg.includes('-72001')) return;
+      this.callbacks.onError(err instanceof Error ? err : new Error(errorMsg));
     });
   }
 
   /** Register the hushby service on mDNS */
   publish(port: number, deviceName: string): void {
+    // Unpublish any stale service first (prevents -72001 error on restart)
+    this.unpublish();
+
     this.publishedName = `hushby-${deviceName}`;
     log.info(TAG, `Publishing service: ${this.publishedName} on port ${port}`);
     try {

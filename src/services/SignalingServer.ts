@@ -6,6 +6,8 @@
  * per RFC 6455 (text frames only, no extensions).
  *
  * This allows the parent device to connect as a standard WebSocket client.
+ *
+ * NOTE: Uses Uint8Array instead of Node.js Buffer for React Native compatibility.
  */
 import TcpSocket from 'react-native-tcp-socket';
 import sha1 from 'js-sha1';
@@ -14,6 +16,61 @@ import { childLogger as log } from '../utils/logger';
 
 const TAG = 'SignalingServer';
 const WS_MAGIC = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
+
+// --- Uint8Array helpers (replacing Node.js Buffer methods) ---
+
+function readUint16BE(arr: Uint8Array, offset: number): number {
+  return (arr[offset] << 8) | arr[offset + 1];
+}
+
+function readUint32BE(arr: Uint8Array, offset: number): number {
+  return (
+    ((arr[offset] << 24) |
+      (arr[offset + 1] << 16) |
+      (arr[offset + 2] << 8) |
+      arr[offset + 3]) >>>
+    0
+  );
+}
+
+function writeUint16BE(
+  arr: Uint8Array,
+  value: number,
+  offset: number,
+): void {
+  arr[offset] = (value >> 8) & 0xff;
+  arr[offset + 1] = value & 0xff;
+}
+
+function writeUint32BE(
+  arr: Uint8Array,
+  value: number,
+  offset: number,
+): void {
+  arr[offset] = (value >> 24) & 0xff;
+  arr[offset + 1] = (value >> 16) & 0xff;
+  arr[offset + 2] = (value >> 8) & 0xff;
+  arr[offset + 3] = value & 0xff;
+}
+
+function concatBytes(a: Uint8Array, b: Uint8Array): Uint8Array {
+  const result = new Uint8Array(a.length + b.length);
+  result.set(a);
+  result.set(b, a.length);
+  return result;
+}
+
+function toUint8Array(data: unknown): Uint8Array {
+  if (data instanceof Uint8Array) return data;
+  if (typeof data === 'string') return new TextEncoder().encode(data);
+  // ArrayBuffer, Buffer-like, or array of bytes
+  if (data && typeof (data as any).buffer !== 'undefined') {
+    return new Uint8Array((data as any).buffer, (data as any).byteOffset, (data as any).byteLength);
+  }
+  return new Uint8Array(0);
+}
+
+// --- End helpers ---
 
 export interface SignalingServerCallbacks {
   onClientConnected: (clientId: string) => void;
@@ -26,7 +83,8 @@ export interface SignalingServerCallbacks {
 interface ClientState {
   socket: any;
   upgraded: boolean;
-  buffer: Buffer;
+  buffer: Uint8Array;
+  rawData: string;
 }
 
 /**
@@ -134,18 +192,25 @@ export class SignalingServer {
     const client: ClientState = {
       socket,
       upgraded: false,
-      buffer: Buffer.alloc(0),
+      buffer: new Uint8Array(0),
+      rawData: '',
     };
     this.clients.set(clientId, client);
     log.info(TAG, `New TCP connection: ${clientId}`);
 
-    socket.on('data', (data: Buffer | string) => {
-      const buf = typeof data === 'string' ? Buffer.from(data) : data;
-      client.buffer = Buffer.concat([client.buffer, buf]);
-
+    socket.on('data', (data: any) => {
       if (!client.upgraded) {
+        // During handshake, accumulate as string
+        if (typeof data === 'string') {
+          client.rawData += data;
+        } else {
+          client.rawData += new TextDecoder().decode(toUint8Array(data));
+        }
         this.tryWebSocketUpgrade(clientId, client);
       } else {
+        // After upgrade, accumulate as Uint8Array for frame parsing
+        const buf = toUint8Array(data);
+        client.buffer = concatBytes(client.buffer, buf);
         this.processWebSocketFrames(clientId, client);
       }
     });
@@ -162,15 +227,26 @@ export class SignalingServer {
   }
 
   private tryWebSocketUpgrade(clientId: string, client: ClientState): void {
-    const headerEnd = client.buffer.indexOf('\r\n\r\n');
+    const headerEnd = client.rawData.indexOf('\r\n\r\n');
     if (headerEnd === -1) return; // Wait for complete headers
 
-    const headerStr = client.buffer.subarray(0, headerEnd).toString('utf-8');
-    client.buffer = client.buffer.subarray(headerEnd + 4);
+    const headerStr = client.rawData.substring(0, headerEnd);
+    const remaining = client.rawData.substring(headerEnd + 4);
+    client.rawData = '';
+
+    // If there's remaining data after headers, put it in the binary buffer
+    if (remaining.length > 0) {
+      client.buffer = new TextEncoder().encode(remaining);
+    }
+
+    log.info(
+      TAG,
+      `WS handshake headers from ${clientId}: ${headerStr.substring(0, 100)}...`,
+    );
 
     const keyMatch = headerStr.match(/Sec-WebSocket-Key:\s*(.+)/i);
     if (!keyMatch) {
-      log.warn(TAG, `Invalid WS handshake from ${clientId}`);
+      log.warn(TAG, `Invalid WS handshake from ${clientId} - no key found`);
       client.socket.destroy();
       this.removeClient(clientId);
       return;
@@ -208,12 +284,11 @@ export class SignalingServer {
 
       if (payloadLength === 126) {
         if (client.buffer.length < 4) return;
-        payloadLength = client.buffer.readUInt16BE(2);
+        payloadLength = readUint16BE(client.buffer, 2);
         offset = 4;
       } else if (payloadLength === 127) {
         if (client.buffer.length < 10) return;
-        // For simplicity, read only lower 32 bits (messages won't exceed 4GB)
-        payloadLength = client.buffer.readUInt32BE(6);
+        payloadLength = readUint32BE(client.buffer, 6);
         offset = 10;
       }
 
@@ -222,23 +297,28 @@ export class SignalingServer {
 
       if (client.buffer.length < totalLength) return;
 
-      let payload: Buffer;
+      let payload: Uint8Array;
       if (masked) {
-        const mask = client.buffer.subarray(offset, offset + 4);
-        payload = client.buffer.subarray(offset + 4, offset + 4 + payloadLength);
+        const mask = client.buffer.slice(offset, offset + 4);
+        payload = new Uint8Array(
+          client.buffer.slice(offset + 4, offset + 4 + payloadLength),
+        );
         for (let i = 0; i < payload.length; i++) {
           payload[i] ^= mask[i % 4];
         }
       } else {
-        payload = client.buffer.subarray(offset, offset + payloadLength);
+        payload = client.buffer.slice(offset, offset + payloadLength);
       }
 
-      client.buffer = client.buffer.subarray(totalLength);
+      client.buffer = client.buffer.slice(totalLength);
 
       // Handle frame by opcode
       if (opcode === 0x01) {
         // Text frame
-        this.handleTextMessage(clientId, payload.toString('utf-8'));
+        this.handleTextMessage(
+          clientId,
+          new TextDecoder().decode(payload),
+        );
       } else if (opcode === 0x08) {
         // Close frame
         log.info(TAG, `Client ${clientId} sent close frame`);
@@ -247,10 +327,10 @@ export class SignalingServer {
         return;
       } else if (opcode === 0x09) {
         // Ping -- respond with pong
-        const pong = Buffer.alloc(2 + payloadLength);
+        const pong = new Uint8Array(2 + payloadLength);
         pong[0] = 0x8a; // FIN + pong
         pong[1] = payloadLength;
-        payload.copy(pong, 2);
+        pong.set(payload, 2);
         client.socket.write(pong);
       }
       // Ignore pong (0x0A) and other frames
@@ -278,29 +358,29 @@ export class SignalingServer {
   }
 
   /** Encode a text message as a WebSocket frame (unmasked, server->client) */
-  private encodeFrame(text: string): Buffer {
-    const payload = Buffer.from(text, 'utf-8');
+  private encodeFrame(text: string): Uint8Array {
+    const payload = new TextEncoder().encode(text);
     const len = payload.length;
-    let header: Buffer;
+    let header: Uint8Array;
 
     if (len < 126) {
-      header = Buffer.alloc(2);
+      header = new Uint8Array(2);
       header[0] = 0x81; // FIN + text opcode
       header[1] = len;
     } else if (len < 65536) {
-      header = Buffer.alloc(4);
+      header = new Uint8Array(4);
       header[0] = 0x81;
       header[1] = 126;
-      header.writeUInt16BE(len, 2);
+      writeUint16BE(header, len, 2);
     } else {
-      header = Buffer.alloc(10);
+      header = new Uint8Array(10);
       header[0] = 0x81;
       header[1] = 127;
-      header.writeUInt32BE(0, 2);
-      header.writeUInt32BE(len, 6);
+      writeUint32BE(header, 0, 2);
+      writeUint32BE(header, len, 6);
     }
 
-    return Buffer.concat([header, payload]);
+    return concatBytes(header, payload);
   }
 
   /**
