@@ -1,11 +1,14 @@
 /**
  * Camera + microphone permission request/check.
- * Uses react-native-webrtc's mediaDevices.getUserMedia to trigger the OS prompt.
- * Only needed on the child station.
+ * On mount, seeds state from the OS so already-granted users skip the in-app
+ * "Grant Access" screen. Uses react-native-webrtc's getUserMedia to trigger
+ * the first-time OS prompt.
  */
 import { useState, useCallback, useEffect } from 'react';
 import { Platform, Linking } from 'react-native';
 import { mediaDevices } from 'react-native-webrtc';
+import { Camera } from 'expo-camera';
+import { Audio } from 'expo-av';
 import { appLogger as log } from '../utils/logger';
 
 const TAG = 'usePermissions';
@@ -24,8 +27,39 @@ const INITIAL_STATE: PermissionState = {
   allGranted: false,
 };
 
+const mapStatus = (status: string): PermissionStatus =>
+  status === 'granted' ? 'granted' : status === 'denied' ? 'denied' : 'undetermined';
+
 export function usePermissions() {
   const [state, setState] = useState<PermissionState>(INITIAL_STATE);
+  const [ready, setReady] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const [cam, mic] = await Promise.all([
+          Camera.getCameraPermissionsAsync(),
+          Audio.getPermissionsAsync(),
+        ]);
+        if (cancelled) return;
+        const camera = mapStatus(cam.status);
+        const microphone = mapStatus(mic.status);
+        setState({
+          camera,
+          microphone,
+          allGranted: camera === 'granted' && microphone === 'granted',
+        });
+      } catch (err) {
+        log.warn(TAG, 'Failed to read initial permission status', err);
+      } finally {
+        if (!cancelled) setReady(true);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const request = useCallback(async () => {
     log.info(TAG, 'Requesting camera + microphone permissions');
@@ -65,5 +99,5 @@ export function usePermissions() {
     }
   }, []);
 
-  return { state, request, openSettings };
+  return { state, request, openSettings, ready };
 }

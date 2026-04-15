@@ -3,6 +3,8 @@
  */
 export const Audio = {
   setAudioModeAsync: jest.fn().mockResolvedValue(undefined),
+  getPermissionsAsync: jest.fn().mockResolvedValue({ status: 'granted' }),
+  requestPermissionsAsync: jest.fn().mockResolvedValue({ status: 'granted' }),
   Sound: {
     createAsync: jest.fn().mockResolvedValue({
       sound: {

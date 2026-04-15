@@ -48,6 +48,12 @@ export default function ChildStationScreen() {
     router.replace('/');
   }, [clearMode, router]);
 
+  // While the initial OS permission check is in flight, render nothing —
+  // prevents the "Grant Access" screen from flashing for already-granted users.
+  if (!permissions.ready) {
+    return <SafeAreaView style={styles.permissionContainer} />;
+  }
+
   // Show permission request screen if not granted
   if (!permissions.state.allGranted && !permissionsRequested) {
     return (
