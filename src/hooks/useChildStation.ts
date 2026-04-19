@@ -169,9 +169,6 @@ export function useChildStation(cameraFacing: CameraFacing) {
 
         // 4. Advertise via mDNS
         const advertiser = new DiscoveryAdvertiser({
-          onPublished: () => {
-            log.info(TAG, 'mDNS service published');
-          },
           onError: (err) => {
             log.error(TAG, 'mDNS advertiser error', err);
           },

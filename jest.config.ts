@@ -25,6 +25,8 @@ const config: Config = {
     '^expo-network$': '<rootDir>/__mocks__/expo-network.ts',
     '^expo-camera$': '<rootDir>/__mocks__/expo-camera.ts',
     '^expo-av$': '<rootDir>/__mocks__/expo-av.ts',
+    '^@expo/vector-icons$': '<rootDir>/__mocks__/expo-vector-icons.ts',
+    '^@expo/vector-icons/(.*)$': '<rootDir>/__mocks__/expo-vector-icons.ts',
   },
 };
 

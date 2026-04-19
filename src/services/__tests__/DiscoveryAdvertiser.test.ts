@@ -1,5 +1,5 @@
 import Zeroconf from 'react-native-zeroconf';
-import { DiscoveryAdvertiser, AdvertiserCallbacks } from '../DiscoveryAdvertiser';
+import { DiscoveryAdvertiser } from '../DiscoveryAdvertiser';
 import { MDNS } from '../../constants';
 
 // Mock the logger
@@ -27,14 +27,12 @@ jest.mock('../../utils/logger', () => ({
 describe('DiscoveryAdvertiser', () => {
   let advertiser: DiscoveryAdvertiser;
   let callbacks: {
-    onPublished: jest.Mock;
     onError: jest.Mock;
   };
 
   beforeEach(() => {
     jest.clearAllMocks();
     callbacks = {
-      onPublished: jest.fn(),
       onError: jest.fn(),
     };
     advertiser = new DiscoveryAdvertiser(callbacks);

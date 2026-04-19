@@ -20,7 +20,6 @@ export class SignalingClient {
   private ws: WebSocket | null = null;
   private callbacks: SignalingClientCallbacks;
   private url = '';
-  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private intentionallyClosed = false;
 
   constructor(callbacks: SignalingClientCallbacks) {
@@ -96,10 +95,6 @@ export class SignalingClient {
   /** Disconnect and clean up */
   disconnect(): void {
     this.intentionallyClosed = true;
-    if (this.reconnectTimer) {
-      clearTimeout(this.reconnectTimer);
-      this.reconnectTimer = null;
-    }
     if (this.ws) {
       try {
         this.ws.close();

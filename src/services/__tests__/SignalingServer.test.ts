@@ -284,6 +284,198 @@ describe('SignalingServer', () => {
       });
     });
 
+    it('should reject unmasked client frames and close the connection', async () => {
+      const startPromise = server.start();
+
+      await new Promise<void>((resolve) => {
+        setTimeout(async () => {
+          await startPromise;
+          const mockCreateServer = TcpSocket.createServer as jest.Mock;
+          const mockServer = mockCreateServer.mock.results[0]?.value;
+          const mockSocket = mockServer.simulateConnection();
+
+          const upgradeRequest = [
+            'GET / HTTP/1.1',
+            'Upgrade: websocket',
+            'Connection: Upgrade',
+            'Sec-WebSocket-Key: x3JJHMbDL1EzLkh9GBhXDw==',
+            'Sec-WebSocket-Version: 13',
+            '',
+            '',
+          ].join('\r\n');
+
+          const dataHandler = mockSocket.listeners('data')[0];
+          dataHandler(Buffer.from(upgradeRequest));
+
+          // Unmasked text frame (mask bit cleared on byte 1)
+          const payload = Buffer.from('{"type":"offer"}', 'utf-8');
+          const frame = Buffer.alloc(2 + payload.length);
+          frame[0] = 0x81; // FIN + text
+          frame[1] = payload.length; // NOT masked
+          payload.copy(frame, 2);
+          dataHandler(frame);
+
+          expect(mockSocket.destroy).toHaveBeenCalled();
+          expect(callbacks.onMessage).not.toHaveBeenCalled();
+          expect(callbacks.onClientDisconnected).toHaveBeenCalledWith('client-0');
+          resolve();
+        }, 10);
+      });
+    });
+
+    it('should close the connection when handshake exceeds 8 KiB', async () => {
+      const startPromise = server.start();
+
+      await new Promise<void>((resolve) => {
+        setTimeout(async () => {
+          await startPromise;
+          const mockCreateServer = TcpSocket.createServer as jest.Mock;
+          const mockServer = mockCreateServer.mock.results[0]?.value;
+          const mockSocket = mockServer.simulateConnection();
+
+          // Flood 9 KiB of header bytes without CRLF terminator
+          const flood = Buffer.alloc(9 * 1024, 0x41); // 'A' * 9216
+          const dataHandler = mockSocket.listeners('data')[0];
+          dataHandler(flood);
+
+          expect(mockSocket.destroy).toHaveBeenCalled();
+          expect(callbacks.onClientConnected).not.toHaveBeenCalled();
+          resolve();
+        }, 10);
+      });
+    });
+
+    it('should reject 64-bit extended-length frames with non-zero high 32 bits', async () => {
+      const startPromise = server.start();
+
+      await new Promise<void>((resolve) => {
+        setTimeout(async () => {
+          await startPromise;
+          const mockCreateServer = TcpSocket.createServer as jest.Mock;
+          const mockServer = mockCreateServer.mock.results[0]?.value;
+          const mockSocket = mockServer.simulateConnection();
+
+          const upgradeRequest = [
+            'GET / HTTP/1.1',
+            'Upgrade: websocket',
+            'Connection: Upgrade',
+            'Sec-WebSocket-Key: x3JJHMbDL1EzLkh9GBhXDw==',
+            'Sec-WebSocket-Version: 13',
+            '',
+            '',
+          ].join('\r\n');
+
+          const dataHandler = mockSocket.listeners('data')[0];
+          dataHandler(Buffer.from(upgradeRequest));
+
+          // Frame with 127-length prefix and high 32 bits = 1 → exceeds cap
+          const frame = Buffer.alloc(14);
+          frame[0] = 0x81;
+          frame[1] = 0x80 | 127; // masked + 64-bit length
+          frame.writeUInt32BE(1, 2); // high 32 bits nonzero
+          frame.writeUInt32BE(0, 6); // low 32 bits
+          // mask + no payload (we expect close before any payload read)
+          frame[10] = frame[11] = frame[12] = frame[13] = 0x00;
+          dataHandler(frame);
+
+          expect(mockSocket.destroy).toHaveBeenCalled();
+          expect(callbacks.onMessage).not.toHaveBeenCalled();
+          resolve();
+        }, 10);
+      });
+    });
+
+    it('should reject frames whose payload exceeds the 1 MiB cap', async () => {
+      const startPromise = server.start();
+
+      await new Promise<void>((resolve) => {
+        setTimeout(async () => {
+          await startPromise;
+          const mockCreateServer = TcpSocket.createServer as jest.Mock;
+          const mockServer = mockCreateServer.mock.results[0]?.value;
+          const mockSocket = mockServer.simulateConnection();
+
+          const upgradeRequest = [
+            'GET / HTTP/1.1',
+            'Upgrade: websocket',
+            'Connection: Upgrade',
+            'Sec-WebSocket-Key: x3JJHMbDL1EzLkh9GBhXDw==',
+            'Sec-WebSocket-Version: 13',
+            '',
+            '',
+          ].join('\r\n');
+
+          const dataHandler = mockSocket.listeners('data')[0];
+          dataHandler(Buffer.from(upgradeRequest));
+
+          // 127-length frame declaring 2 MiB payload; no payload bytes sent yet.
+          const frame = Buffer.alloc(14);
+          frame[0] = 0x81;
+          frame[1] = 0x80 | 127;
+          frame.writeUInt32BE(0, 2);
+          frame.writeUInt32BE(2 * 1024 * 1024, 6); // 2 MiB
+          frame[10] = frame[11] = frame[12] = frame[13] = 0x00;
+          dataHandler(frame);
+
+          expect(mockSocket.destroy).toHaveBeenCalled();
+          expect(callbacks.onMessage).not.toHaveBeenCalled();
+          resolve();
+        }, 10);
+      });
+    });
+
+    it('should reject oversize ping control frames (>125 bytes)', async () => {
+      const startPromise = server.start();
+
+      await new Promise<void>((resolve) => {
+        setTimeout(async () => {
+          await startPromise;
+          const mockCreateServer = TcpSocket.createServer as jest.Mock;
+          const mockServer = mockCreateServer.mock.results[0]?.value;
+          const mockSocket = mockServer.simulateConnection();
+
+          const upgradeRequest = [
+            'GET / HTTP/1.1',
+            'Upgrade: websocket',
+            'Connection: Upgrade',
+            'Sec-WebSocket-Key: x3JJHMbDL1EzLkh9GBhXDw==',
+            'Sec-WebSocket-Version: 13',
+            '',
+            '',
+          ].join('\r\n');
+
+          const dataHandler = mockSocket.listeners('data')[0];
+          dataHandler(Buffer.from(upgradeRequest));
+          mockSocket.write.mockClear();
+
+          // Ping (opcode 0x09) with 200-byte payload → exceeds 125-byte cap.
+          const payloadLen = 200;
+          const payload = Buffer.alloc(payloadLen, 0x61); // 'a'
+          const mask = Buffer.from([0x11, 0x22, 0x33, 0x44]);
+
+          const frame = Buffer.alloc(4 + 4 + payloadLen);
+          frame[0] = 0x89; // FIN + ping opcode (0x09)
+          frame[1] = 0x80 | 126; // masked + 16-bit length prefix
+          frame.writeUInt16BE(payloadLen, 2);
+          mask.copy(frame, 4);
+          for (let i = 0; i < payloadLen; i++) {
+            frame[8 + i] = payload[i] ^ mask[i % 4];
+          }
+          dataHandler(frame);
+
+          expect(mockSocket.destroy).toHaveBeenCalled();
+          // No pong should have been written
+          const writeCalls = mockSocket.write.mock.calls;
+          const wrotePong = writeCalls.some((call: unknown[]) => {
+            const arg = call[0];
+            return arg instanceof Uint8Array && arg[0] === 0x8a;
+          });
+          expect(wrotePong).toBe(false);
+          resolve();
+        }, 10);
+      });
+    });
+
     it('should reject upgrade if Sec-WebSocket-Key is missing', async () => {
       const startPromise = server.start();
 

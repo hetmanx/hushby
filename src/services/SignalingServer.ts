@@ -17,6 +17,11 @@ import { childLogger as log } from '../utils/logger';
 const TAG = 'SignalingServer';
 const WS_MAGIC = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 
+// Defensive caps against a misbehaving/malicious LAN peer.
+const MAX_HANDSHAKE_BYTES = 8 * 1024; // 8 KiB
+const MAX_FRAME_PAYLOAD_BYTES = 1 * 1024 * 1024; // 1 MiB
+const MAX_CONTROL_FRAME_PAYLOAD = 125; // per RFC 6455 §5.5
+
 // --- Uint8Array helpers (replacing Node.js Buffer methods) ---
 
 function readUint16BE(arr: Uint8Array, offset: number): number {
@@ -206,11 +211,23 @@ export class SignalingServer {
         } else {
           client.rawData += new TextDecoder().decode(toUint8Array(data));
         }
+        if (client.rawData.length > MAX_HANDSHAKE_BYTES) {
+          log.warn(TAG, `Handshake from ${clientId} exceeded ${MAX_HANDSHAKE_BYTES} bytes`);
+          client.socket.destroy();
+          this.removeClient(clientId);
+          return;
+        }
         this.tryWebSocketUpgrade(clientId, client);
       } else {
         // After upgrade, accumulate as Uint8Array for frame parsing
         const buf = toUint8Array(data);
         client.buffer = concatBytes(client.buffer, buf);
+        if (client.buffer.length > MAX_FRAME_PAYLOAD_BYTES + 14) {
+          log.warn(TAG, `Frame buffer from ${clientId} exceeded ${MAX_FRAME_PAYLOAD_BYTES} bytes`);
+          client.socket.destroy();
+          this.removeClient(clientId);
+          return;
+        }
         this.processWebSocketFrames(clientId, client);
       }
     });
@@ -282,32 +299,48 @@ export class SignalingServer {
       let payloadLength = secondByte & 0x7f;
       let offset = 2;
 
+      // RFC 6455 §5.1: server MUST close if client frame is not masked.
+      if (!masked) {
+        log.warn(TAG, `Unmasked frame from ${clientId} — closing connection`);
+        client.socket.destroy();
+        this.removeClient(clientId);
+        return;
+      }
+
       if (payloadLength === 126) {
         if (client.buffer.length < 4) return;
         payloadLength = readUint16BE(client.buffer, 2);
         offset = 4;
       } else if (payloadLength === 127) {
         if (client.buffer.length < 10) return;
+        // 64-bit length: require high 32 bits to be zero (our cap is 1 MiB).
+        const highBits = readUint32BE(client.buffer, 2);
         payloadLength = readUint32BE(client.buffer, 6);
+        if (highBits !== 0 || payloadLength > MAX_FRAME_PAYLOAD_BYTES) {
+          log.warn(TAG, `Oversize frame from ${clientId} — closing connection`);
+          client.socket.destroy();
+          this.removeClient(clientId);
+          return;
+        }
         offset = 10;
       }
 
-      const maskLength = masked ? 4 : 0;
-      const totalLength = offset + maskLength + payloadLength;
+      if (payloadLength > MAX_FRAME_PAYLOAD_BYTES) {
+        log.warn(TAG, `Frame payload ${payloadLength} exceeds cap — closing`);
+        client.socket.destroy();
+        this.removeClient(clientId);
+        return;
+      }
 
+      const totalLength = offset + 4 + payloadLength;
       if (client.buffer.length < totalLength) return;
 
-      let payload: Uint8Array;
-      if (masked) {
-        const mask = client.buffer.slice(offset, offset + 4);
-        payload = new Uint8Array(
-          client.buffer.slice(offset + 4, offset + 4 + payloadLength),
-        );
-        for (let i = 0; i < payload.length; i++) {
-          payload[i] ^= mask[i % 4];
-        }
-      } else {
-        payload = client.buffer.slice(offset, offset + payloadLength);
+      const mask = client.buffer.slice(offset, offset + 4);
+      const payload = new Uint8Array(
+        client.buffer.slice(offset + 4, offset + 4 + payloadLength),
+      );
+      for (let i = 0; i < payload.length; i++) {
+        payload[i] ^= mask[i % 4];
       }
 
       client.buffer = client.buffer.slice(totalLength);
@@ -326,7 +359,13 @@ export class SignalingServer {
         this.removeClient(clientId);
         return;
       } else if (opcode === 0x09) {
-        // Ping -- respond with pong
+        // Ping -- respond with pong. Control frames MUST have ≤125 byte payload.
+        if (payloadLength > MAX_CONTROL_FRAME_PAYLOAD) {
+          log.warn(TAG, `Oversize ping from ${clientId} — closing connection`);
+          client.socket.destroy();
+          this.removeClient(clientId);
+          return;
+        }
         const pong = new Uint8Array(2 + payloadLength);
         pong[0] = 0x8a; // FIN + pong
         pong[1] = payloadLength;

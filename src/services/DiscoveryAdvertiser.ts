@@ -3,14 +3,12 @@
  * Uses react-native-zeroconf for Bonjour/mDNS registration.
  */
 import Zeroconf from 'react-native-zeroconf';
-import type { DiscoveredService } from '../types/discovery';
 import { MDNS } from '../constants';
 import { childLogger as log } from '../utils/logger';
 
 const TAG = 'DiscoveryAdvertiser';
 
 export interface AdvertiserCallbacks {
-  onPublished: (service: DiscoveredService) => void;
   onError: (error: Error) => void;
 }
 

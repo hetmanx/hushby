@@ -44,12 +44,20 @@ export default function ParentStationScreen() {
 
   const [connectingService, setConnectingService] = useState<string | null>(null);
   const [showOverlays, setShowOverlays] = useState(true);
+  const [now, setNow] = useState(() => new Date());
   const overlayOpacity = useRef(new Animated.Value(1)).current;
   const hideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const isMonitoring =
     connectionInfo.phase === 'connected' ||
     connectionInfo.phase === 'reconnecting';
+
+  // Live clock — only ticks while the monitoring overlay is visible.
+  useEffect(() => {
+    if (!isMonitoring || !showOverlays) return;
+    const id = setInterval(() => setNow(new Date()), 1000);
+    return () => clearInterval(id);
+  }, [isMonitoring, showOverlays]);
 
   // Auto-hide overlays during monitoring
   useEffect(() => {
@@ -150,24 +158,15 @@ export default function ParentStationScreen() {
                         />
                         <Text style={styles.qualityText}>
                           {connectionInfo.phase === 'connected'
-                            ? 'Excellent'
+                            ? 'Connected'
                             : 'Reconnecting...'}
                         </Text>
                       </View>
                     </View>
                   </View>
                   <View style={styles.topRight}>
-                    {/* Signal bars */}
-                    <View
-                      style={styles.signalBars}
-                      accessibilityLabel="Signal strength"
-                    >
-                      <View style={[styles.signalBar, { height: 6 }]} />
-                      <View style={[styles.signalBar, { height: 10 }]} />
-                      <View style={[styles.signalBar, { height: 16 }]} />
-                    </View>
                     <Text style={styles.timeDisplay}>
-                      {new Date().toLocaleTimeString([], {
+                      {now.toLocaleTimeString([], {
                         hour: 'numeric',
                         minute: '2-digit',
                       })}
@@ -313,17 +312,6 @@ const styles = StyleSheet.create({
   qualityText: {
     ...typography.caption,
     color: theme.textSecondary,
-  },
-  signalBars: {
-    flexDirection: 'row',
-    alignItems: 'flex-end',
-    gap: 2,
-    height: 16,
-  },
-  signalBar: {
-    width: 4,
-    borderRadius: 1,
-    backgroundColor: '#4A9B6A',
   },
   timeDisplay: {
     ...typography.caption,
