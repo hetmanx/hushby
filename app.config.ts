@@ -17,6 +17,7 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
   },
   plugins: [
     './plugins/withSwift5ExpoImage',
+    './plugins/withAudioRouter',
     [
       'expo-build-properties',
       {

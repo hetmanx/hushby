@@ -11,6 +11,7 @@ import { VideoView } from '../../src/components/VideoView';
 import { ConnectionStatus } from '../../src/components/ConnectionStatus';
 import { IconButton } from '../../src/components/IconButton';
 import { OverlayGradient } from '../../src/components/OverlayGradient';
+import { WhiteNoiseControl } from '../../src/components/WhiteNoiseControl';
 import { useChildStation } from '../../src/hooks/useChildStation';
 import { usePermissions } from '../../src/hooks/usePermissions';
 import { useSettings } from '../../src/hooks/useSettings';
@@ -165,6 +166,9 @@ export default function ChildStationScreen() {
           <MaterialCommunityIcons name="shield-check" size={32} color={theme.primary} />
           <Text style={styles.mainStatus}>{getMainStatus()}</Text>
           <Text style={styles.subStatus}>{getSubStatus()}</Text>
+          <View style={styles.whiteNoiseRow}>
+            <WhiteNoiseControl variant="overlay" />
+          </View>
           <Pressable onPress={handleChangeMode} style={styles.changeModeLink}>
             <Text style={styles.changeModeLinkText}>Tap to change mode</Text>
           </Pressable>
@@ -205,6 +209,15 @@ const styles = StyleSheet.create({
     ...typography.caption,
     color: theme.textSecondary,
     marginTop: spacing.xs,
+  },
+  whiteNoiseRow: {
+    alignSelf: 'stretch',
+    // Sits below the substatus text with breathing room — nudged down from
+    // spacing.md (16) after device smoke-test feedback that the control was
+    // crammed against the status text.
+    marginTop: spacing.lg,
+    marginBottom: spacing.xs,
+    paddingHorizontal: spacing.lg,
   },
   changeModeLink: {
     marginTop: spacing.lg,

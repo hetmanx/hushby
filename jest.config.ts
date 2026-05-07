@@ -27,6 +27,7 @@ const config: Config = {
     '^expo-av$': '<rootDir>/__mocks__/expo-av.ts',
     '^@expo/vector-icons$': '<rootDir>/__mocks__/expo-vector-icons.ts',
     '^@expo/vector-icons/(.*)$': '<rootDir>/__mocks__/expo-vector-icons.ts',
+    '\\.(mp3|wav|m4a|ogg)$': '<rootDir>/__mocks__/audio-asset.ts',
   },
 };
 

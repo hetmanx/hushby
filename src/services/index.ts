@@ -9,3 +9,4 @@ export type { AdvertiserCallbacks } from './DiscoveryAdvertiser';
 export { DiscoveryBrowser } from './DiscoveryBrowser';
 export type { BrowserCallbacks } from './DiscoveryBrowser';
 export { MediaService } from './MediaService';
+export { AudioRouter } from './AudioRouter';

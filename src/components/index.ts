@@ -6,3 +6,4 @@ export { ModeCard } from './ModeCard';
 export { DeviceCard } from './DeviceCard';
 export { ScanningAnimation } from './ScanningAnimation';
 export { OverlayGradient } from './OverlayGradient';
+export { WhiteNoiseControl } from './WhiteNoiseControl';

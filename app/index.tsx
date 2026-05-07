@@ -8,7 +8,7 @@ import { View, Text, StyleSheet, ActivityIndicator } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import { Feather } from '@expo/vector-icons';
-import { ModeCard } from '../src/components';
+import { ModeCard, WhiteNoiseControl } from '../src/components';
 import { useSettings } from '../src/hooks';
 import { theme, spacing, typography } from '../src/constants';
 
@@ -65,6 +65,12 @@ export default function ModeSelectionScreen() {
           />
         </View>
 
+        {/* White / Pink noise control */}
+        <View style={styles.whiteNoiseSection}>
+          <View style={styles.divider} />
+          <WhiteNoiseControl variant="light" />
+        </View>
+
         {/* Footer */}
         <View style={styles.footer}>
           <Text style={styles.version}>v1.0.0</Text>
@@ -108,6 +114,14 @@ const styles = StyleSheet.create({
     flex: 1,
     justifyContent: 'center',
     gap: spacing.lg,
+  },
+  whiteNoiseSection: {
+    gap: 12,
+    paddingVertical: spacing.md,
+  },
+  divider: {
+    height: StyleSheet.hairlineWidth,
+    backgroundColor: theme.border,
   },
   footer: {
     marginBottom: spacing.xl,

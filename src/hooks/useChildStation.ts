@@ -15,6 +15,7 @@ import { WebRTCService } from '../services/WebRTCService';
 import { SignalingServer } from '../services/SignalingServer';
 import { DiscoveryAdvertiser } from '../services/DiscoveryAdvertiser';
 import { MediaService } from '../services/MediaService';
+import { AudioRouter } from '../services/AudioRouter';
 import { useConnectionState } from './useConnectionState';
 import type { CameraFacing } from '../types/settings';
 import type { SignalingMessage } from '../types/signaling';
@@ -44,6 +45,10 @@ export function useChildStation(cameraFacing: CameraFacing) {
   const currentClientRef = useRef<string | null>(null);
   const graceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
+  // True once we've called AudioRouter.startRouteLock() for this session; used
+  // so we balance start/stop exactly once per mount, regardless of how many
+  // `connected` transitions WebRTC reports.
+  const routeLockHeldRef = useRef<boolean>(false);
 
   const startStation = useCallback(async () => {
     log.info(TAG, 'Starting child station');
@@ -58,6 +63,12 @@ export function useChildStation(cameraFacing: CameraFacing) {
       streamRef.current = stream;
       setLocalStreamURL(stream.toURL());
       log.info(TAG, 'Media capture started');
+      // Force the bottom loudspeaker — iOS otherwise routes PlayAndRecord /
+      // VoiceChat (used by WebRTC once a parent pairs) to the earpiece, which
+      // is wrong for a hands-free baby monitor. Safe to call now; we re-apply
+      // after WebRTC reports `connected` in case the session was reset during
+      // negotiation.
+      void AudioRouter.setSpeakerOn(true);
     } catch (err) {
       log.error(TAG, 'Failed to start media capture', err);
       updatePhase('failed');
@@ -81,6 +92,20 @@ export function useChildStation(cameraFacing: CameraFacing) {
             clearTimeout(graceTimerRef.current);
             graceTimerRef.current = null;
           }
+          // First `connected` transition: install the route-change observer
+          // for the lifetime of this session. Subsequent disconnect/reconnect
+          // cycles within the same session no-op the refcounted start, so
+          // iOS's own re-route attempts (which previously flipped us back to
+          // the earpiece) will be caught and re-overridden by the native
+          // observer rather than needing us to re-arm from JS each time.
+          if (!routeLockHeldRef.current) {
+            routeLockHeldRef.current = true;
+            void AudioRouter.startRouteLock();
+          }
+          // Belt-and-braces one-shot override — covers the race where the
+          // route-change notification for *this* connected transition fired
+          // before our observer was installed.
+          void AudioRouter.setSpeakerOn(true);
         } else if (state === 'disconnected') {
           // Grace period before considering it a real disconnect
           graceTimerRef.current = setTimeout(() => {
@@ -262,6 +287,13 @@ export function useChildStation(cameraFacing: CameraFacing) {
     mediaRef.current = null;
     streamRef.current = null;
     setLocalStreamURL(null);
+    // Release our refcount on the native route-change observer. If
+    // `useWhiteNoise` still holds one, the observer stays installed; if we
+    // were the last holder, it's uninstalled.
+    if (routeLockHeldRef.current) {
+      routeLockHeldRef.current = false;
+      void AudioRouter.stopRouteLock();
+    }
     reset();
   }, [reset]);
 
