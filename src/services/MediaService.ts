@@ -18,6 +18,14 @@ function facingToMode(facing: CameraFacing): 'user' | 'environment' {
 
 export class MediaService {
   private localStream: MediaStream | null = null;
+  /**
+   * The camera that is *actually* streaming right now -- the single source of
+   * truth for anything that must match reality (e.g. mirroring the preview).
+   * Deliberately not derived from the user's persisted preference: the two
+   * drift apart whenever a switch fails or a preference changes before the
+   * hardware follows.
+   */
+  private activeFacing: CameraFacing | null = null;
 
   /** Capture camera + mic with given constraints */
   async startCapture(facing: CameraFacing): Promise<MediaStream> {
@@ -37,6 +45,7 @@ export class MediaService {
     try {
       const stream = await mediaDevices.getUserMedia(constraints);
       this.localStream = stream as MediaStream;
+      this.activeFacing = facing;
       log.info(TAG, `Capture started: ${this.localStream.getTracks().length} tracks`);
       return this.localStream;
     } catch (err) {
@@ -50,8 +59,11 @@ export class MediaService {
    * react-native-webrtc's _switchCamera() on the video track.
    * This flips the hardware camera without replacing the track,
    * so no WebRTC renegotiation is needed.
+   *
+   * Resolves with the camera that is active afterwards. If the hardware
+   * switch rejects, the previously active facing is left untouched.
    */
-  async switchCameraInPlace(): Promise<void> {
+  async switchCameraInPlace(): Promise<CameraFacing> {
     if (!this.localStream) {
       throw new Error('No active stream to switch camera on');
     }
@@ -62,6 +74,9 @@ export class MediaService {
     log.info(TAG, 'Switching camera in-place via _switchCamera()');
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     await (videoTrack as any)._switchCamera();
+    this.activeFacing = this.activeFacing === 'front' ? 'back' : 'front';
+    log.info(TAG, `Camera now active: ${this.activeFacing}`);
+    return this.activeFacing;
   }
 
   /** Stop all tracks and release the stream */
@@ -73,6 +88,7 @@ export class MediaService {
       // Release on react-native-webrtc
       this.localStream.release();
       this.localStream = null;
+      this.activeFacing = null;
       log.info(TAG, 'Capture stopped');
     }
   }
@@ -80,5 +96,10 @@ export class MediaService {
   /** Get the current local stream (or null) */
   getStream(): MediaStream | null {
     return this.localStream;
+  }
+
+  /** The camera actually streaming right now, or null if capture is stopped */
+  getActiveFacing(): CameraFacing | null {
+    return this.activeFacing;
   }
 }

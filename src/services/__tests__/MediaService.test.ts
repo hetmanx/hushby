@@ -142,4 +142,50 @@ describe('MediaService', () => {
       expect(service.getStream()).toBe(stream);
     });
   });
+  describe('active facing (single source of truth)', () => {
+    it('should report no active facing before capture starts', () => {
+      expect(service.getActiveFacing()).toBeNull();
+    });
+
+    it('should report the facing that capture actually started with', async () => {
+      await service.startCapture('back');
+      expect(service.getActiveFacing()).toBe('back');
+
+      await service.startCapture('front');
+      expect(service.getActiveFacing()).toBe('front');
+    });
+
+    it('should clear active facing when capture stops', async () => {
+      await service.startCapture('front');
+      service.stopCapture();
+      expect(service.getActiveFacing()).toBeNull();
+    });
+
+    it('should not report an active facing when startCapture fails', async () => {
+      (mediaDevices.getUserMedia as jest.Mock).mockRejectedValueOnce(
+        new Error('Permission denied'),
+      );
+      await expect(service.startCapture('front')).rejects.toThrow();
+      expect(service.getActiveFacing()).toBeNull();
+    });
+
+    it('should flip active facing only after the hardware switch resolves', async () => {
+      await service.startCapture('back');
+      const next = await service.switchCameraInPlace();
+
+      expect(next).toBe('front');
+      expect(service.getActiveFacing()).toBe('front');
+    });
+
+    it('should keep the previous active facing when the hardware switch fails', async () => {
+      const stream = await service.startCapture('back');
+      const videoTrack = stream.getVideoTracks()[0];
+      (videoTrack._switchCamera as jest.Mock).mockRejectedValueOnce(
+        new Error('camera busy'),
+      );
+
+      await expect(service.switchCameraInPlace()).rejects.toThrow('camera busy');
+      expect(service.getActiveFacing()).toBe('back');
+    });
+  });
 });

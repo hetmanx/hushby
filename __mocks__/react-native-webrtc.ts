@@ -57,6 +57,7 @@ export class MediaStream {
   getAudioTracks = jest.fn().mockImplementation(() =>
     this._tracks.filter((t) => t.kind === 'audio'),
   );
+  toURL = jest.fn().mockReturnValue('mock-stream-url');
   release = jest.fn();
 }
 

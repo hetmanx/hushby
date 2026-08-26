@@ -24,7 +24,14 @@ import { childLogger as log } from '../utils/logger';
 
 const TAG = 'useChildStation';
 
-export function useChildStation(cameraFacing: CameraFacing) {
+/**
+ * @param cameraFacing The user's persisted camera preference.
+ * @param ready        Whether that preference has finished loading from
+ *                     storage. Capture is held until this is true, otherwise
+ *                     we would latch the pre-load default instead of the
+ *                     preference the user actually chose.
+ */
+export function useChildStation(cameraFacing: CameraFacing, ready: boolean) {
   const {
     connectionInfo,
     updatePhase,
@@ -36,6 +43,10 @@ export function useChildStation(cameraFacing: CameraFacing) {
   } = useConnectionState();
 
   const [localStreamURL, setLocalStreamURL] = useState<string | null>(null);
+  // The camera actually streaming, mirrored from MediaService. Anything that
+  // has to match what the lens sees (preview mirroring, the flip button) reads
+  // this rather than the persisted preference.
+  const [activeFacing, setActiveFacing] = useState<CameraFacing | null>(null);
 
   // Service refs -- persist across re-renders
   const webrtcRef = useRef<WebRTCService | null>(null);
@@ -49,6 +60,8 @@ export function useChildStation(cameraFacing: CameraFacing) {
   // so we balance start/stop exactly once per mount, regardless of how many
   // `connected` transitions WebRTC reports.
   const routeLockHeldRef = useRef<boolean>(false);
+  // Guards against a second startStation() if `ready` toggles more than once.
+  const startedRef = useRef(false);
 
   const startStation = useCallback(async () => {
     log.info(TAG, 'Starting child station');
@@ -62,6 +75,7 @@ export function useChildStation(cameraFacing: CameraFacing) {
       const stream = await media.startCapture(cameraFacing);
       streamRef.current = stream;
       setLocalStreamURL(stream.toURL());
+      setActiveFacing(media.getActiveFacing());
       log.info(TAG, 'Media capture started');
       // Force the bottom loudspeaker — iOS otherwise routes PlayAndRecord /
       // VoiceChat (used by WebRTC once a parent pairs) to the earpiece, which
@@ -263,9 +277,11 @@ export function useChildStation(cameraFacing: CameraFacing) {
   const switchCamera = useCallback(async () => {
     if (mediaRef.current) {
       try {
-        await mediaRef.current.switchCameraInPlace();
-        log.info(TAG, 'Camera switched in-place');
+        const next = await mediaRef.current.switchCameraInPlace();
+        setActiveFacing(next);
+        log.info(TAG, `Camera switched in-place to ${next}`);
       } catch (err) {
+        // Leave activeFacing alone -- the old camera is still the live one.
         log.error(TAG, 'Failed to switch camera', err);
       }
     }
@@ -287,6 +303,7 @@ export function useChildStation(cameraFacing: CameraFacing) {
     mediaRef.current = null;
     streamRef.current = null;
     setLocalStreamURL(null);
+    setActiveFacing(null);
     // Release our refcount on the native route-change observer. If
     // `useWhiteNoise` still holds one, the observer stays installed; if we
     // were the last holder, it's uninstalled.
@@ -297,18 +314,33 @@ export function useChildStation(cameraFacing: CameraFacing) {
     reset();
   }, [reset]);
 
-  // Start on mount, stop on unmount
+  // Start once the persisted preference is known, stop on unmount.
   useEffect(() => {
+    if (!ready || startedRef.current) return;
+    startedRef.current = true;
     startStation();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ready]);
+
+  useEffect(() => {
     return () => {
       stopStation();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Reconcile a preference change made while the station is running (the
+  // Settings screen is pushed over the child screen, so we stay mounted).
+  // Flipping the live track avoids re-capturing and renegotiating.
+  useEffect(() => {
+    if (!activeFacing || cameraFacing === activeFacing) return;
+    void switchCamera();
+  }, [cameraFacing, activeFacing, switchCamera]);
+
   return {
     connectionInfo,
     localStreamURL,
+    activeFacing,
     switchCamera,
     stopStation,
   };

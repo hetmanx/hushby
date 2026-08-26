@@ -21,10 +21,12 @@ import type { CameraFacing } from '../../src/types/settings';
 
 export default function ChildStationScreen() {
   const router = useRouter();
-  const { settings, setCameraFacing, clearMode } = useSettings();
+  const { settings, isLoading, setCameraFacing, clearMode } = useSettings();
   const permissions = usePermissions();
-  const { connectionInfo, localStreamURL, switchCamera } =
-    useChildStation(settings.cameraFacing);
+  const { connectionInfo, localStreamURL, activeFacing } = useChildStation(
+    settings.cameraFacing,
+    !isLoading,
+  );
 
   const [permissionsRequested, setPermissionsRequested] = useState(false);
 
@@ -33,12 +35,13 @@ export default function ChildStationScreen() {
     setPermissionsRequested(true);
   }, [permissions]);
 
-  const handleFlipCamera = useCallback(async () => {
-    const newFacing: CameraFacing =
-      settings.cameraFacing === 'front' ? 'back' : 'front';
+  // Flip relative to the camera that is actually live, then persist it as the
+  // preference. useChildStation reconciles the hardware from there, so the two
+  // can never disagree.
+  const handleFlipCamera = useCallback(() => {
+    const newFacing: CameraFacing = activeFacing === 'front' ? 'back' : 'front';
     setCameraFacing(newFacing);
-    await switchCamera();
-  }, [settings.cameraFacing, setCameraFacing, switchCamera]);
+  }, [activeFacing, setCameraFacing]);
 
   const handleOpenSettings = useCallback(() => {
     router.push('/settings');
@@ -129,7 +132,7 @@ export default function ChildStationScreen() {
         <VideoView
           streamURL={localStreamURL}
           objectFit="cover"
-          mirror={settings.cameraFacing === 'front'}
+          mirror={activeFacing === 'front'}
           placeholder="Starting camera..."
         />
       </View>
