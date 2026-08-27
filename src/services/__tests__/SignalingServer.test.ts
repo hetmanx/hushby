@@ -505,4 +505,114 @@ describe('SignalingServer', () => {
       });
     });
   });
+  describe('handshake with a pipelined frame', () => {
+    // Regression: the bytes following CRLFCRLF were decoded to a string and
+    // re-encoded, so every frame byte >= 0x80 that wasn't valid UTF-8 became
+    // U+FFFD (3 bytes). Mask keys are binary, so the frame parser desynced.
+    it('should parse a frame arriving in the same segment as the upgrade', async () => {
+      const startPromise = server.start();
+      const mockCreateServer = TcpSocket.createServer as jest.Mock;
+      const results = mockCreateServer.mock.results;
+      const mockServer = results[results.length - 1]?.value;
+
+      await new Promise<void>((resolve) => {
+        setTimeout(async () => {
+          await startPromise;
+          const mockSocket = mockServer.simulateConnection();
+
+          const upgradeRequest = [
+            'GET / HTTP/1.1',
+            'Host: localhost',
+            'Upgrade: websocket',
+            'Connection: Upgrade',
+            'Sec-WebSocket-Key: x3JJHMbDL1EzLkh9GBhXDw==',
+            'Sec-WebSocket-Version: 13',
+            '',
+            '',
+          ].join('\r\n');
+
+          const payload = Buffer.from(
+            JSON.stringify({ type: 'ready', deviceName: 'Parent' }),
+          );
+          // High bytes on purpose: these are what the old round-trip mangled.
+          const mask = Buffer.from([0xf3, 0x00, 0x9c, 0xb4]);
+          const masked = Buffer.from(payload.map((b, i) => b ^ mask[i % 4]));
+          const frame = Buffer.concat([
+            Buffer.from([0x81, 0x80 | payload.length]),
+            mask,
+            masked,
+          ]);
+
+          const dataHandler = mockSocket.listeners('data')[0];
+          dataHandler(Buffer.concat([Buffer.from(upgradeRequest), frame]));
+          resolve();
+        }, 0);
+      });
+
+      expect(callbacks.onMessage).toHaveBeenCalledWith(
+        expect.any(String),
+        { type: 'ready', deviceName: 'Parent' },
+      );
+    });
+  });
+  describe('fragmented messages', () => {
+    // Regression: continuation frames (opcode 0x00) fell through every branch
+    // of the opcode chain, so their payload was dropped while the buffer
+    // advanced -- a fragmented SDP answer vanished silently and pairing hung.
+    it('should reassemble a text message split across two frames', async () => {
+      const startPromise = server.start();
+      const mockCreateServer = TcpSocket.createServer as jest.Mock;
+      const results = mockCreateServer.mock.results;
+      const mockServer = results[results.length - 1]?.value;
+
+      const maskedFrame = (
+        opcode: number,
+        fin: boolean,
+        payload: Buffer,
+      ): Buffer => {
+        const mask = Buffer.from([0xf3, 0x00, 0x9c, 0xb4]);
+        const masked = Buffer.from(payload.map((b, i) => b ^ mask[i % 4]));
+        return Buffer.concat([
+          Buffer.from([(fin ? 0x80 : 0x00) | opcode, 0x80 | payload.length]),
+          mask,
+          masked,
+        ]);
+      };
+
+      await new Promise<void>((resolve) => {
+        setTimeout(async () => {
+          await startPromise;
+          const mockSocket = mockServer.simulateConnection();
+          const dataHandler = mockSocket.listeners('data')[0];
+
+          dataHandler(
+            Buffer.from(
+              [
+                'GET / HTTP/1.1',
+                'Host: localhost',
+                'Upgrade: websocket',
+                'Connection: Upgrade',
+                'Sec-WebSocket-Key: x3JJHMbDL1EzLkh9GBhXDw==',
+                'Sec-WebSocket-Version: 13',
+                '',
+                '',
+              ].join('\r\n'),
+            ),
+          );
+
+          const full = JSON.stringify({ type: 'ready', deviceName: 'Parent' });
+          const split = Math.floor(full.length / 2);
+          // First fragment: text opcode, FIN clear. Second: continuation, FIN set.
+          dataHandler(maskedFrame(0x01, false, Buffer.from(full.slice(0, split))));
+          dataHandler(maskedFrame(0x00, true, Buffer.from(full.slice(split))));
+          resolve();
+        }, 0);
+      });
+
+      expect(callbacks.onMessage).toHaveBeenCalledWith(expect.any(String), {
+        type: 'ready',
+        deviceName: 'Parent',
+      });
+    });
+  });
 });

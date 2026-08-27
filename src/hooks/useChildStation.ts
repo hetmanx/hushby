@@ -62,10 +62,15 @@ export function useChildStation(cameraFacing: CameraFacing, ready: boolean) {
   const routeLockHeldRef = useRef<boolean>(false);
   // Guards against a second startStation() if `ready` toggles more than once.
   const startedRef = useRef(false);
+  // Bumped by every start and every stop. A start whose generation is stale
+  // by the time getUserMedia resolves was cancelled mid-flight and must
+  // release the camera itself.
+  const startGenRef = useRef(0);
 
   const startStation = useCallback(async () => {
     log.info(TAG, 'Starting child station');
     reset();
+    const gen = ++startGenRef.current;
 
     // 1. Start media capture
     const media = new MediaService();
@@ -73,6 +78,15 @@ export function useChildStation(cameraFacing: CameraFacing, ready: boolean) {
 
     try {
       const stream = await media.startCapture(cameraFacing);
+      if (gen !== startGenRef.current) {
+        // Unmounted (or restarted) while getUserMedia was in flight.
+        // stopStation() already ran against a MediaService with no stream
+        // yet, so nothing else will ever stop these tracks -- the camera and
+        // mic would stay live after the user left the screen.
+        log.info(TAG, 'Start cancelled mid-capture, releasing camera');
+        media.stopCapture();
+        return;
+      }
       streamRef.current = stream;
       setLocalStreamURL(stream.toURL());
       setActiveFacing(media.getActiveFacing());
@@ -85,6 +99,9 @@ export function useChildStation(cameraFacing: CameraFacing, ready: boolean) {
       void AudioRouter.setSpeakerOn(true);
     } catch (err) {
       log.error(TAG, 'Failed to start media capture', err);
+      // Un-latch so a later `ready` transition can retry. Latching here left
+      // the screen stuck on "Starting camera..." forever once a start failed.
+      startedRef.current = false;
       updatePhase('failed');
       updateError('Camera or microphone access denied');
       return;
@@ -121,13 +138,22 @@ export function useChildStation(cameraFacing: CameraFacing, ready: boolean) {
           // before our observer was installed.
           void AudioRouter.setSpeakerOn(true);
         } else if (state === 'disconnected') {
-          // Grace period before considering it a real disconnect
+          // Re-arm from scratch: flapping disconnected -> connecting ->
+          // disconnected inside the grace window used to orphan the first
+          // timer, which then fired and tore down a recovered connection.
+          if (graceTimerRef.current) {
+            clearTimeout(graceTimerRef.current);
+          }
           graceTimerRef.current = setTimeout(() => {
             log.info(TAG, 'Grace period expired, connection lost');
             webrtcRef.current?.close();
             updatePhase('reconnecting');
           }, TIMEOUTS.ICE_DISCONNECTED_GRACE_MS);
         } else if (state === 'failed') {
+          if (graceTimerRef.current) {
+            clearTimeout(graceTimerRef.current);
+            graceTimerRef.current = null;
+          }
           webrtcRef.current?.close();
           updatePhase('failed');
           updateError('WebRTC connection failed');
@@ -158,6 +184,25 @@ export function useChildStation(cameraFacing: CameraFacing, ready: boolean) {
     // 3. Start signaling server
     const signaling = new SignalingServer({
       onClientConnected: async (clientId) => {
+        // One parent at a time. Previously a second connection overwrote
+        // currentClientRef and re-initialized WebRTC -- which closes the live
+        // peer connection -- so the watching parent's video and audio died
+        // mid-session with no notification, and its ICE candidates were then
+        // routed to the newcomer.
+        if (currentClientRef.current && currentClientRef.current !== clientId) {
+          log.warn(
+            TAG,
+            `Rejecting ${clientId}: ${currentClientRef.current} is already connected`,
+          );
+          signaling.send(clientId, {
+            type: 'error',
+            code: 'ALREADY_CONNECTED',
+            message: 'Another parent device is already connected.',
+          });
+          signaling.disconnectClient(clientId);
+          return;
+        }
+
         log.info(TAG, `Parent connected: ${clientId}`);
         currentClientRef.current = clientId;
         updateSignalingConnected(true);
@@ -260,6 +305,10 @@ export function useChildStation(cameraFacing: CameraFacing, ready: boolean) {
 
       case 'bye':
         log.info(TAG, 'Parent sent bye');
+        if (graceTimerRef.current) {
+          clearTimeout(graceTimerRef.current);
+          graceTimerRef.current = null;
+        }
         webrtcRef.current?.close();
         currentClientRef.current = null;
         updatePhase('advertising');
@@ -274,21 +323,29 @@ export function useChildStation(cameraFacing: CameraFacing, ready: boolean) {
     }
   };
 
-  const switchCamera = useCallback(async () => {
-    if (mediaRef.current) {
-      try {
-        const next = await mediaRef.current.switchCameraInPlace();
-        setActiveFacing(next);
-        log.info(TAG, `Camera switched in-place to ${next}`);
-      } catch (err) {
-        // Leave activeFacing alone -- the old camera is still the live one.
-        log.error(TAG, 'Failed to switch camera', err);
-      }
+  /**
+   * Flip the live camera. Resolves with the camera active afterwards, or null
+   * if the hardware switch failed -- activeFacing is then left alone, since
+   * the old camera is still the live one and the caller must not persist a
+   * preference for a switch that never happened.
+   */
+  const switchCamera = useCallback(async (): Promise<CameraFacing | null> => {
+    if (!mediaRef.current) return null;
+    try {
+      const next = await mediaRef.current.switchCameraInPlace();
+      setActiveFacing(next);
+      log.info(TAG, `Camera switched in-place to ${next}`);
+      return next;
+    } catch (err) {
+      log.error(TAG, 'Failed to switch camera', err);
+      return null;
     }
   }, []);
 
   const stopStation = useCallback(() => {
     log.info(TAG, 'Stopping child station');
+    // Invalidate any start still awaiting getUserMedia.
+    startGenRef.current++;
     if (graceTimerRef.current) {
       clearTimeout(graceTimerRef.current);
       graceTimerRef.current = null;
@@ -328,14 +385,6 @@ export function useChildStation(cameraFacing: CameraFacing, ready: boolean) {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-
-  // Reconcile a preference change made while the station is running (the
-  // Settings screen is pushed over the child screen, so we stay mounted).
-  // Flipping the live track avoids re-capturing and renegotiating.
-  useEffect(() => {
-    if (!activeFacing || cameraFacing === activeFacing) return;
-    void switchCamera();
-  }, [cameraFacing, activeFacing, switchCamera]);
 
   return {
     connectionInfo,

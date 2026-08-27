@@ -89,12 +89,32 @@ interface ClientState {
   socket: any;
   upgraded: boolean;
   buffer: Uint8Array;
-  rawData: string;
+  /** Opcode of an in-progress fragmented message, or null when idle. */
+  fragmentOpcode: number | null;
+  /** Payload accumulated so far for that fragmented message. */
+  fragments: Uint8Array;
+  /**
+   * Handshake bytes, kept raw. Decoding them to a string would destroy any
+   * WebSocket frame the client pipelined after the request: frame headers and
+   * mask keys are binary, so bytes >= 0x80 that aren't valid UTF-8 become
+   * U+FFFD and re-encode to three bytes, desynchronising the frame parser.
+   */
+  handshake: Uint8Array;
+}
+
+/** Index of the CRLFCRLF header terminator, or -1. */
+function indexOfHeaderEnd(buf: Uint8Array): number {
+  for (let i = 0; i + 3 < buf.length; i++) {
+    if (buf[i] === 13 && buf[i + 1] === 10 && buf[i + 2] === 13 && buf[i + 3] === 10) {
+      return i;
+    }
+  }
+  return -1;
 }
 
 /**
  * Minimal WebSocket server built on TCP sockets.
- * Supports text frames only (no binary, no fragmentation, no extensions).
+ * Handles text frames, including fragmented messages. No extensions.
  * Sufficient for JSON signaling messages.
  */
 export class SignalingServer {
@@ -165,6 +185,22 @@ export class SignalingServer {
   }
 
   /** Get the port the server is listening on */
+  /**
+   * Close one client's socket. Used to reject a second parent rather than
+   * letting it silently displace the one already streaming.
+   */
+  disconnectClient(clientId: string): void {
+    const client = this.clients.get(clientId);
+    if (!client) return;
+    log.info(TAG, `Disconnecting ${clientId}`);
+    try {
+      client.socket.destroy();
+    } catch (err) {
+      log.warn(TAG, `Failed to destroy socket for ${clientId}`, err);
+    }
+    this.removeClient(clientId);
+  }
+
   getPort(): number {
     return this.assignedPort;
   }
@@ -198,20 +234,22 @@ export class SignalingServer {
       socket,
       upgraded: false,
       buffer: new Uint8Array(0),
-      rawData: '',
+      handshake: new Uint8Array(0),
+      fragmentOpcode: null,
+      fragments: new Uint8Array(0),
     };
     this.clients.set(clientId, client);
     log.info(TAG, `New TCP connection: ${clientId}`);
 
     socket.on('data', (data: any) => {
       if (!client.upgraded) {
-        // During handshake, accumulate as string
-        if (typeof data === 'string') {
-          client.rawData += data;
-        } else {
-          client.rawData += new TextDecoder().decode(toUint8Array(data));
-        }
-        if (client.rawData.length > MAX_HANDSHAKE_BYTES) {
+        // During handshake, accumulate raw bytes -- see ClientState.handshake.
+        const incoming =
+          typeof data === 'string'
+            ? new TextEncoder().encode(data)
+            : toUint8Array(data);
+        client.handshake = concatBytes(client.handshake, incoming);
+        if (client.handshake.length > MAX_HANDSHAKE_BYTES) {
           log.warn(TAG, `Handshake from ${clientId} exceeded ${MAX_HANDSHAKE_BYTES} bytes`);
           client.socket.destroy();
           this.removeClient(clientId);
@@ -244,16 +282,19 @@ export class SignalingServer {
   }
 
   private tryWebSocketUpgrade(clientId: string, client: ClientState): void {
-    const headerEnd = client.rawData.indexOf('\r\n\r\n');
+    const headerEnd = indexOfHeaderEnd(client.handshake);
     if (headerEnd === -1) return; // Wait for complete headers
 
-    const headerStr = client.rawData.substring(0, headerEnd);
-    const remaining = client.rawData.substring(headerEnd + 4);
-    client.rawData = '';
+    const headerStr = new TextDecoder().decode(
+      client.handshake.subarray(0, headerEnd),
+    );
+    // Anything after the terminator is already WebSocket frame data. Slice it
+    // as bytes -- never round-trip it through a string.
+    const remaining = client.handshake.slice(headerEnd + 4);
+    client.handshake = new Uint8Array(0);
 
-    // If there's remaining data after headers, put it in the binary buffer
     if (remaining.length > 0) {
-      client.buffer = new TextEncoder().encode(remaining);
+      client.buffer = concatBytes(client.buffer, remaining);
     }
 
     log.info(
@@ -294,6 +335,7 @@ export class SignalingServer {
     while (client.buffer.length >= 2) {
       const firstByte = client.buffer[0];
       const secondByte = client.buffer[1];
+      const fin = (firstByte & 0x80) !== 0;
       const opcode = firstByte & 0x0f;
       const masked = (secondByte & 0x80) !== 0;
       let payloadLength = secondByte & 0x7f;
@@ -345,20 +387,15 @@ export class SignalingServer {
 
       client.buffer = client.buffer.slice(totalLength);
 
-      // Handle frame by opcode
-      if (opcode === 0x01) {
-        // Text frame
-        this.handleTextMessage(
-          clientId,
-          new TextDecoder().decode(payload),
-        );
-      } else if (opcode === 0x08) {
-        // Close frame
+      // Control frames (close/ping/pong) may be interleaved between the
+      // fragments of a data message and are never themselves fragmented.
+      if (opcode === 0x08) {
         log.info(TAG, `Client ${clientId} sent close frame`);
         client.socket.destroy();
         this.removeClient(clientId);
         return;
-      } else if (opcode === 0x09) {
+      }
+      if (opcode === 0x09) {
         // Ping -- respond with pong. Control frames MUST have ≤125 byte payload.
         if (payloadLength > MAX_CONTROL_FRAME_PAYLOAD) {
           log.warn(TAG, `Oversize ping from ${clientId} — closing connection`);
@@ -371,8 +408,57 @@ export class SignalingServer {
         pong[1] = payloadLength;
         pong.set(payload, 2);
         client.socket.write(pong);
+        continue;
       }
-      // Ignore pong (0x0A) and other frames
+      if (opcode === 0x0a) {
+        continue; // pong -- nothing to do
+      }
+
+      // Data frames. Continuation frames (0x00) used to fall through every
+      // branch here: their payload was discarded while the buffer advanced,
+      // so any fragmented message -- a large SDP answer, or any client with a
+      // small frame size -- vanished with no error on either side and the
+      // pairing hung.
+      if (opcode === 0x00) {
+        if (client.fragmentOpcode === null) {
+          log.warn(TAG, `Continuation from ${clientId} with nothing to continue — closing`);
+          client.socket.destroy();
+          this.removeClient(clientId);
+          return;
+        }
+        client.fragments = concatBytes(client.fragments, payload);
+      } else if (opcode === 0x01 || opcode === 0x02) {
+        if (client.fragmentOpcode !== null) {
+          log.warn(TAG, `Interleaved data frame from ${clientId} — closing`);
+          client.socket.destroy();
+          this.removeClient(clientId);
+          return;
+        }
+        client.fragmentOpcode = opcode;
+        client.fragments = payload;
+      } else {
+        log.warn(TAG, `Unsupported opcode 0x${opcode.toString(16)} from ${clientId}`);
+        continue;
+      }
+
+      if (client.fragments.length > MAX_FRAME_PAYLOAD_BYTES) {
+        log.warn(TAG, `Fragmented message from ${clientId} exceeds cap — closing`);
+        client.socket.destroy();
+        this.removeClient(clientId);
+        return;
+      }
+
+      if (fin) {
+        const assembledOpcode = client.fragmentOpcode;
+        const assembled = client.fragments;
+        client.fragmentOpcode = null;
+        client.fragments = new Uint8Array(0);
+        if (assembledOpcode === 0x01) {
+          this.handleTextMessage(clientId, new TextDecoder().decode(assembled));
+        } else {
+          log.warn(TAG, `Ignoring binary message from ${clientId}`);
+        }
+      }
     }
   }
 

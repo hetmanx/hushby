@@ -99,6 +99,34 @@ RCT_EXPORT_MODULE();
   }
 }
 
+// Undo everything the lock imposed. `stopRouteLock` previously only removed
+// the observer, so the session stayed in PlayAndRecord with DefaultToSpeaker
+// AND an explicit speaker override for the rest of the app's lifetime. After
+// one child-station session, every later sound -- white noise on the mode
+// selection screen included -- was still forced to the loudspeaker, so
+// AirPods were bypassed, and the recording category kept the microphone
+// indicator lit. Clearing the override alone is not enough: DefaultToSpeaker
+// would still win, and PlayAndRecord only offers Bluetooth at HFP quality.
+- (void)restoreDefaultRouting {
+  AVAudioSession *session = [AVAudioSession sharedInstance];
+
+  NSError *overrideError = nil;
+  if (![session overrideOutputAudioPort:AVAudioSessionPortOverrideNone
+                                  error:&overrideError]) {
+    NSLog(@"[RNAudioRouter] clearing speaker override failed: %@",
+          overrideError);
+  }
+
+  NSError *categoryError = nil;
+  if (![session setCategory:AVAudioSessionCategoryPlayback
+                       mode:AVAudioSessionModeDefault
+                    options:0
+                      error:&categoryError]) {
+    NSLog(@"[RNAudioRouter] restoring Playback category failed: %@",
+          categoryError);
+  }
+}
+
 - (BOOL)applySpeakerOverride:(NSError **)outError {
   AVAudioSession *session = [AVAudioSession sharedInstance];
   return [session overrideOutputAudioPort:AVAudioSessionPortOverrideSpeaker
@@ -210,8 +238,9 @@ RCT_EXPORT_METHOD(setSpeakerOn:(BOOL)on
   // already active causes the iOS audio HAL to yank/restart, producing:
   //   - an audible volume spike (noise suddenly louder when parent pairs),
   //   - percussive/clicking artifacts ("hitting" sounds) in the mix,
-  //   - and intermittent pauses of our `Audio.Sound` that we then have to
-  //     recover from separately (see `useWhiteNoise` auto-resume).
+  //   - and intermittent pauses of our `Audio.Sound`, which useWhiteNoise
+  //     only notices via its playback-status subscriber (it clears `current`
+  //     so the pill stops claiming to play).
   // By the time this observer fires during a WebRTC reconnect, the session
   // is already in PlayAndRecord (WebRTC put it there), so the override call
   // below is legal without a preceding category change. Explicit JS-initiated
@@ -251,6 +280,11 @@ RCT_EXPORT_METHOD(stopRouteLock:(RCTPromiseResolveBlock)resolve
   if (self.lockRefCount == 0) {
     self.routeLockActive = NO;
     [self uninstallRouteObserver];
+    // Hand the session back. Note this may produce a brief audible artifact
+    // if playback is running as the last holder releases, because changing
+    // the category restarts the HAL -- acceptable at teardown, and far better
+    // than leaving every later sound pinned to the loudspeaker.
+    [self restoreDefaultRouting];
   }
   resolve(@(self.lockRefCount));
 }

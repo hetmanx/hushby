@@ -69,8 +69,15 @@ module.exports = function withAudioRouter(config) {
     const headerRelPath = `${projectName}/${HEADER_NAME}`;
 
     // Idempotency: skip if a file with the same path is already in the project.
+    // Xcode stores the group-relative path ("Hushby/RNAudioRouter.m"), not the
+    // bare basename, so compare against implRelPath — matching IMPL_NAME never
+    // fired and left this guard dead.
     const alreadyHasImpl = Object.values(project.pbxFileReferenceSection()).some(
-      (ref) => ref && typeof ref === 'object' && ref.path && ref.path.replace(/"/g, '') === IMPL_NAME,
+      (ref) =>
+        ref &&
+        typeof ref === 'object' &&
+        ref.path &&
+        ref.path.replace(/"/g, '') === implRelPath,
     );
 
     if (!alreadyHasImpl) {

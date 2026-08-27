@@ -52,6 +52,18 @@ export default function ParentStationScreen() {
     connectionInfo.phase === 'connected' ||
     connectionInfo.phase === 'reconnecting';
 
+  // Clear the per-card "Connecting..." marker once the attempt resolves --
+  // success, failure or disconnect. It was only ever set, so a card stayed
+  // amber and captioned "Connecting..." forever after the user disconnected.
+  useEffect(() => {
+    if (
+      connectionInfo.phase !== 'signaling' &&
+      connectionInfo.phase !== 'connecting'
+    ) {
+      setConnectingService(null);
+    }
+  }, [connectionInfo.phase]);
+
   // Live clock — only ticks while the monitoring overlay is visible.
   useEffect(() => {
     if (!isMonitoring || !showOverlays) return;

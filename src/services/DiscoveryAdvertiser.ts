@@ -60,17 +60,25 @@ export class DiscoveryAdvertiser {
     }
   }
 
-  /** Remove the service from mDNS */
+  /**
+   * Remove the service from mDNS.
+   *
+   * Gated on "did we ask to publish", not on the async `published` event:
+   * closing the child screen before Bonjour confirmed left the record
+   * registered, so parents kept seeing a station whose port was dead and the
+   * next publish hit the -72001 "already registered" path this is meant to
+   * prevent.
+   */
   unpublish(): void {
-    if (this.isPublished) {
-      try {
-        this.zeroconf.unpublishService(this.publishedName);
-      } catch {
-        // Best effort
-      }
-      this.isPublished = false;
-      log.info(TAG, 'Service unpublished');
+    if (!this.publishedName) return;
+    try {
+      this.zeroconf.unpublishService(this.publishedName);
+    } catch {
+      // Best effort
     }
+    this.isPublished = false;
+    this.publishedName = '';
+    log.info(TAG, 'Service unpublished');
   }
 
   /** Clean up listeners */

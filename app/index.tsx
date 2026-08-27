@@ -27,11 +27,19 @@ export default function ModeSelectionScreen() {
   }, [isLoading, settings.mode, router]);
 
   const handleSelectMode = (mode: 'child' | 'parent') => {
+    // Persist only -- the auto-navigate effect above does the navigation.
+    // Doing both pushed the screen and then immediately replaced it, which
+    // remounted the station and tore down the MediaService, SignalingServer
+    // and mDNS advertiser it had just created, while a second start was
+    // already in flight.
     setMode(mode);
-    router.push(`/${mode}`);
   };
 
-  if (isLoading) {
+  // Hold the spinner while a persisted mode is about to take us elsewhere.
+  // Rendering the picker for even one frame mounts WhiteNoiseControl, whose
+  // eager preload configures the audio session -- which would race the child
+  // station's capture start on a cold launch straight into child mode.
+  if (isLoading || settings.mode) {
     return (
       <SafeAreaView style={styles.loadingContainer}>
         <ActivityIndicator size="large" color={theme.primary} />

@@ -17,9 +17,13 @@
  *   in-flight transitions, so if the user taps Pink while White's
  *   `createAsync` is still loading, the stale transition is superseded and
  *   White's `playAsync` is never called.
- * - Route lock: iOS-only, reference-counted via `AudioRouter.startRouteLock`.
- *   Installed on first play, released on stop — keeps audio on the bottom
- *   loudspeaker even if iOS renegotiates the route mid-session.
+ * - Deliberately does NOT take AudioRouter's route lock. That lock forces
+ *   PlayAndRecord + speaker override, which exists to undo what WebRTC does
+ *   to the session — it is useChildStation's business, taken while a session
+ *   is live. Taking it here yanked playback off AirPods or a Bluetooth
+ *   speaker onto the phone's loudspeaker (and re-asserted on every later
+ *   route change), and put the session into a recording category for
+ *   something that records nothing, lighting the iOS mic indicator.
  * - Not persisted across app launches.
  */
 import { useEffect, useState } from 'react';
@@ -28,7 +32,7 @@ import {
   InterruptionModeIOS,
   InterruptionModeAndroid,
 } from 'expo-av';
-import { AudioRouter } from '../services/AudioRouter';
+import type { AVPlaybackStatus } from 'expo-av';
 import { appLogger as log } from '../utils/logger';
 
 const TAG = 'useWhiteNoise';
@@ -55,9 +59,6 @@ const sounds = new Map<NoiseType, Audio.Sound>();
 const subscribers = new Set<() => void>();
 let current: NoiseType | null = null;
 let audioModeConfigured = false;
-// True while `useWhiteNoise` holds a route-lock refcount on AudioRouter.
-// Scoped to the module so a stop() from any consumer releases exactly once.
-let routeLockHeld = false;
 // Serialize play/stop transitions so rapid taps can't race each other.
 let transition: Promise<void> = Promise.resolve();
 // Monotonic token for the most recent play/stop request. Lets an in-flight
@@ -77,6 +78,10 @@ let requestSeq = 0;
 // pausing leaves it reserved so the user-initiated playAsync later just
 // resumes into an already-active output chain.
 let eagerLoadStarted = false;
+// True while an enqueued transition is mutating playback. Playback status
+// callbacks fire for our own pause/play too, so the interruption detector in
+// `getOrLoad` must ignore them while we are the ones doing the changing.
+let inTransition = false;
 
 function notify(): void {
   for (const fn of subscribers) {
@@ -102,10 +107,15 @@ async function configureAudioModeOnce(): Promise<void> {
   }
 }
 
-async function pauseCurrentIfAny(): Promise<void> {
-  if (current === null) return;
+/**
+ * Silence whatever is playing. Resolves true when the old sound is definitely
+ * quiet -- callers must not start a second sound otherwise, because `current`
+ * only ever names one of them and stop() could then never silence the other.
+ */
+async function pauseCurrentIfAny(): Promise<boolean> {
+  if (current === null) return true;
   const sound = sounds.get(current);
-  if (!sound) return;
+  if (!sound) return true;
   try {
     // Await the pause so the audio buffer has actually stopped emitting
     // before we start the next track. On some iOS versions `pauseAsync`
@@ -116,8 +126,19 @@ async function pauseCurrentIfAny(): Promise<void> {
     // rather than wherever we paused. Minor UX polish + makes the gapless
     // transition feel deterministic.
     await sound.setPositionAsync(0);
+    return true;
   } catch (err) {
     log.warn(TAG, `Failed to pause ${current}`, err);
+    // Last resort -- stopAsync also halts playback and rewinds. Previously a
+    // failed pause was swallowed and the caller started a second sound on
+    // top, leaving two loops audible with no way to silence the older one.
+    try {
+      await sound.stopAsync();
+      return true;
+    } catch (stopErr) {
+      log.error(TAG, `Failed to stop ${current}`, stopErr);
+      return false;
+    }
   }
 }
 
@@ -137,6 +158,22 @@ async function getOrLoad(type: NoiseType): Promise<Audio.Sound> {
   } catch (err) {
     log.warn(TAG, `Failed to set volume for ${type}`, err);
   }
+  // Detect the sound stopping without us asking -- an iOS interruption (a
+  // phone call, another app taking the session). Without this, `current`
+  // stays set, the pill keeps claiming to play, and tapping it calls stop()
+  // rather than restarting, so recovery took two taps and looked broken.
+  if (typeof sound.setOnPlaybackStatusUpdate === 'function') {
+    sound.setOnPlaybackStatusUpdate((status: AVPlaybackStatus) => {
+      if (inTransition) return;
+      if (current !== type) return;
+      const stillPlaying = status.isLoaded && status.isPlaying;
+      if (stillPlaying) return;
+      log.info(TAG, `${type} stopped outside our control -- clearing state`);
+      current = null;
+      notify();
+    });
+  }
+
   sounds.set(type, sound);
   return sound;
 }
@@ -151,7 +188,20 @@ async function playInternal(type: NoiseType, myRequest: number): Promise<void> {
     log.info(TAG, `Superseded before start (${type})`);
     return;
   }
-  if (current === type) return;
+  if (current === type) {
+    // Normally a no-op, but if an interruption stopped the sound without a
+    // status update reaching us, `current` is stale and returning here would
+    // leave the user unable to restart from the pill.
+    const existing = sounds.get(type);
+    if (!existing) return;
+    try {
+      const status = await existing.getStatusAsync();
+      if (status.isLoaded && status.isPlaying) return;
+      log.info(TAG, `${type} marked current but silent -- restarting`);
+    } catch (err) {
+      log.warn(TAG, `Could not read status for ${type}, restarting`, err);
+    }
+  }
 
   await configureAudioModeOnce();
   if (myRequest !== requestSeq) {
@@ -159,7 +209,10 @@ async function playInternal(type: NoiseType, myRequest: number): Promise<void> {
     return;
   }
 
-  await pauseCurrentIfAny();
+  if (!(await pauseCurrentIfAny())) {
+    log.error(TAG, `Not starting ${type}: ${current} could not be silenced`);
+    return;
+  }
   if (myRequest !== requestSeq) {
     log.info(TAG, `Superseded after pause (${type})`);
     return;
@@ -174,13 +227,6 @@ async function playInternal(type: NoiseType, myRequest: number): Promise<void> {
     if (myRequest !== requestSeq) {
       log.info(TAG, `Superseded after load (${type}) — not playing`);
       return;
-    }
-    // Ensure the route-change observer is installed for the lifetime of
-    // this playback. Reference-counted on the native side so it composes
-    // cleanly with useChildStation's own lock.
-    if (!routeLockHeld) {
-      routeLockHeld = true;
-      void AudioRouter.startRouteLock();
     }
     await sound.playAsync();
     if (myRequest !== requestSeq) {
@@ -213,26 +259,28 @@ async function stopInternal(myRequest: number): Promise<void> {
     return;
   }
   if (current === null) {
-    // Still release the route lock if somehow it's held with no current
-    // track (defensive — shouldn't happen in practice).
-    if (routeLockHeld) {
-      routeLockHeld = false;
-      void AudioRouter.stopRouteLock();
-    }
     return;
   }
-  await pauseCurrentIfAny();
+  if (!(await pauseCurrentIfAny())) {
+    // Keep `current` so the UI still shows something to stop and the user can
+    // try again, rather than reporting silence we did not achieve.
+    return;
+  }
   log.info(TAG, `Stopped ${current} noise`);
   current = null;
-  if (routeLockHeld) {
-    routeLockHeld = false;
-    void AudioRouter.stopRouteLock();
-  }
   notify();
 }
 
 function enqueue(work: () => Promise<void>): Promise<void> {
-  const next = transition.then(work, work);
+  const guarded = async () => {
+    inTransition = true;
+    try {
+      await work();
+    } finally {
+      inTransition = false;
+    }
+  };
+  const next = transition.then(guarded, guarded);
   // Swallow errors on the chain so one failure doesn't poison the queue,
   // but still let the caller observe them.
   transition = next.catch(() => undefined);
@@ -252,10 +300,26 @@ async function warmUpSound(type: NoiseType, sound: Audio.Sound): Promise<void> {
     await sound.playAsync();
     await sound.pauseAsync();
     await sound.setPositionAsync(0);
-    await sound.setVolumeAsync(WHITE_NOISE_VOLUME);
     log.info(TAG, `Warmed up ${type} noise`);
   } catch (err) {
     log.warn(TAG, `Failed to warm up ${type}`, err);
+  } finally {
+    // Order matters. Stop first: if pauseAsync above rejected, the loop is
+    // still running while `current` is null, so nothing in the UI can silence
+    // it -- and restoring the volume would turn that orphan into audible
+    // noise nobody can stop.
+    try {
+      await sound.stopAsync();
+    } catch (err) {
+      log.warn(TAG, `Failed to stop ${type} after warm-up`, err);
+    }
+    // Then restore: the Sound is cached and getOrLoad only sets volume on
+    // first load, so leaving it muted would silence every later tap.
+    try {
+      await sound.setVolumeAsync(WHITE_NOISE_VOLUME);
+    } catch (err) {
+      log.warn(TAG, `Failed to restore volume for ${type}`, err);
+    }
   }
 }
 
@@ -339,11 +403,14 @@ export function useWhiteNoise(): {
  * Do not import from production code.
  */
 export function __resetWhiteNoiseForTests(): void {
+  for (const sound of sounds.values()) {
+    void sound.unloadAsync?.().catch(() => undefined);
+  }
   sounds.clear();
+  inTransition = false;
   subscribers.clear();
   current = null;
   audioModeConfigured = false;
-  routeLockHeld = false;
   transition = Promise.resolve();
   requestSeq = 0;
   eagerLoadStarted = false;

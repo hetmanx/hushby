@@ -3,7 +3,7 @@
  * Full-screen camera preview with overlay controls.
  * The phone is placed in the baby's room facing the crib.
  */
-import React, { useState, useCallback } from 'react';
+import React, { useState, useCallback, useEffect } from 'react';
 import { View, Text, Pressable, StyleSheet } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
@@ -17,16 +17,19 @@ import { usePermissions } from '../../src/hooks/usePermissions';
 import { useSettings } from '../../src/hooks/useSettings';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { theme, spacing, typography } from '../../src/constants';
-import type { CameraFacing } from '../../src/types/settings';
 
 export default function ChildStationScreen() {
   const router = useRouter();
   const { settings, isLoading, setCameraFacing, clearMode } = useSettings();
   const permissions = usePermissions();
-  const { connectionInfo, localStreamURL, activeFacing } = useChildStation(
-    settings.cameraFacing,
-    !isLoading,
-  );
+  // Gate the station on permissions as well as settings: starting capture
+  // early fires the OS prompt behind our own "Grant Access" screen, and a
+  // denial then latched the screen into a failed state forever.
+  const { connectionInfo, localStreamURL, activeFacing, switchCamera } =
+    useChildStation(
+      settings.cameraFacing,
+      !isLoading && permissions.state.allGranted,
+    );
 
   const [permissionsRequested, setPermissionsRequested] = useState(false);
 
@@ -35,12 +38,29 @@ export default function ChildStationScreen() {
     setPermissionsRequested(true);
   }, [permissions]);
 
-  // Flip relative to the camera that is actually live, then persist it as the
-  // preference. useChildStation reconciles the hardware from there, so the two
-  // can never disagree.
+  // The preference is the single writer of the camera hardware: the flip
+  // button and the Settings screen both just write it, and this effect makes
+  // the hardware follow. One writer means no double-flip race.
+  //
+  // On failure the preference snaps back to the live camera. That keeps the
+  // two in agreement (so `mirror`, which reads activeFacing, is never wrong)
+  // and -- crucially -- un-wedges the retry: leaving them mismatched would
+  // freeze this effect's deps and it would never fire again.
+  useEffect(() => {
+    if (!activeFacing || settings.cameraFacing === activeFacing) return;
+    let cancelled = false;
+    void (async () => {
+      const next = await switchCamera();
+      if (!cancelled && !next) setCameraFacing(activeFacing);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [settings.cameraFacing, activeFacing, switchCamera, setCameraFacing]);
+
   const handleFlipCamera = useCallback(() => {
-    const newFacing: CameraFacing = activeFacing === 'front' ? 'back' : 'front';
-    setCameraFacing(newFacing);
+    if (!activeFacing) return;
+    setCameraFacing(activeFacing === 'front' ? 'back' : 'front');
   }, [activeFacing, setCameraFacing]);
 
   const handleOpenSettings = useCallback(() => {

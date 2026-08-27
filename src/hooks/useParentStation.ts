@@ -47,6 +47,13 @@ export function useParentStation() {
   const selectedServiceRef = useRef<DiscoveredService | null>(null);
   const connectRef = useRef<(service: DiscoveredService) => void>(() => {});
   const phaseRef = useRef<ConnectionInfo['phase']>('idle');
+  // Mirrors isMuted for callbacks that would otherwise close over a stale
+  // value -- notably onRemoteStream, which must apply mute to a stream that
+  // arrives after a reconnect.
+  const isMutedRef = useRef(false);
+  // Bumped per connect attempt. A SignalingClient from a superseded attempt
+  // must not drive state for the connection that replaced it.
+  const connectGenRef = useRef(0);
 
   // Keep phaseRef in sync with connectionInfo
   useEffect(() => {
@@ -58,6 +65,12 @@ export function useParentStation() {
       onRemoteStream: (stream) => {
         log.info(TAG, 'Remote stream received');
         remoteStreamRef.current = stream;
+        // A reconnect delivers a brand-new stream with enabled tracks. Without
+        // this, audio from the baby's room resumed while the button still read
+        // "muted", and the next tap inverted the label against reality.
+        stream.getAudioTracks().forEach((track) => {
+          track.enabled = !isMutedRef.current;
+        });
         setRemoteStreamURL(stream.toURL());
       },
       onConnectionStateChange: (state) => {
@@ -106,6 +119,19 @@ export function useParentStation() {
   }, [updatePhase, updateWebRTCState]);
 
   const attemptReconnect = useCallback(() => {
+    // Exactly one reconnect may be in flight. Both the disconnect grace timer
+    // and a `failed` transition land here; each used to schedule its own, so
+    // the later one tore down the connection the earlier had just restored and
+    // two of the five attempts were burned per drop.
+    if (graceTimerRef.current) {
+      clearTimeout(graceTimerRef.current);
+      graceTimerRef.current = null;
+    }
+    if (reconnectTimerRef.current) {
+      clearTimeout(reconnectTimerRef.current);
+      reconnectTimerRef.current = null;
+    }
+
     if (reconnectAttemptRef.current >= TIMEOUTS.RECONNECT_MAX_ATTEMPTS) {
       log.error(TAG, 'Max reconnect attempts reached');
       updatePhase('failed');
@@ -123,10 +149,7 @@ export function useParentStation() {
     reconnectTimerRef.current = setTimeout(() => {
       const service = selectedServiceRef.current;
       if (service) {
-        // Close existing connections
-        webrtcRef.current?.close();
-        signalingRef.current?.disconnect();
-        // Reconnect via ref to avoid circular dependency
+        // connectToService tears down the previous connection itself.
         connectRef.current(service);
       }
     }, delay);
@@ -189,15 +212,27 @@ export function useParentStation() {
   const connectToService = useCallback(
     (service: DiscoveredService) => {
       log.info(TAG, `Connecting to ${service.name} at ${service.ip}:${service.port}`);
+
+      // Drop any previous attempt. Tapping station B while A was still
+      // connecting left A's socket open, so that child sat in `signaling`
+      // forever, and A's stray callbacks could reconnect against B.
+      const gen = ++connectGenRef.current;
+      webrtcRef.current?.close();
+      webrtcRef.current = null;
+      signalingRef.current?.disconnect();
+      signalingRef.current = null;
+
       selectedServiceRef.current = service;
       updatePhase('signaling');
 
       const client = new SignalingClient({
         onConnected: () => {
+          if (gen !== connectGenRef.current) return;
           log.info(TAG, 'Signaling connected');
           updateSignalingConnected(true);
         },
         onDisconnected: (reason) => {
+          if (gen !== connectGenRef.current) return;
           log.info(TAG, `Signaling disconnected: ${reason}`);
           updateSignalingConnected(false);
           // Use phaseRef to avoid stale closure over connectionInfo.phase
@@ -208,9 +243,11 @@ export function useParentStation() {
           }
         },
         onMessage: (message) => {
+          if (gen !== connectGenRef.current) return;
           handleSignalingMessage(message);
         },
         onError: (error) => {
+          if (gen !== connectGenRef.current) return;
           log.error(TAG, 'Signaling error', error);
         },
       });
@@ -261,6 +298,7 @@ export function useParentStation() {
 
   const disconnect = useCallback(() => {
     log.info(TAG, 'Disconnecting');
+    connectGenRef.current++;
     if (graceTimerRef.current) {
       clearTimeout(graceTimerRef.current);
       graceTimerRef.current = null;
@@ -284,6 +322,7 @@ export function useParentStation() {
   const toggleMute = useCallback(() => {
     setIsMuted((prev) => {
       const newMuted = !prev;
+      isMutedRef.current = newMuted;
       // Mute/unmute the audio track of the remote stream
       if (remoteStreamRef.current) {
         remoteStreamRef.current.getAudioTracks().forEach((track) => {
@@ -296,6 +335,7 @@ export function useParentStation() {
 
   const stopStation = useCallback(() => {
     log.info(TAG, 'Stopping parent station');
+    connectGenRef.current++;
     if (graceTimerRef.current) {
       clearTimeout(graceTimerRef.current);
       graceTimerRef.current = null;

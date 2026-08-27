@@ -26,6 +26,10 @@ export const Audio = {
         setIsLoopingAsync: jest.fn().mockResolvedValue(undefined),
         setPositionAsync: jest.fn().mockResolvedValue(undefined),
         setVolumeAsync: jest.fn().mockResolvedValue(undefined),
+        getStatusAsync: jest
+          .fn()
+          .mockResolvedValue({ isLoaded: true, isPlaying: true }),
+        setOnPlaybackStatusUpdate: jest.fn(),
       },
     })),
   },

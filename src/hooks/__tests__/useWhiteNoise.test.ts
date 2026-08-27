@@ -31,6 +31,8 @@ type MockSound = {
   setIsLoopingAsync: jest.Mock;
   setPositionAsync: jest.Mock;
   setVolumeAsync: jest.Mock;
+  getStatusAsync: jest.Mock;
+  setOnPlaybackStatusUpdate: jest.Mock;
 };
 
 const createMockSound = (): MockSound => ({
@@ -41,6 +43,8 @@ const createMockSound = (): MockSound => ({
   setIsLoopingAsync: jest.fn().mockResolvedValue(undefined),
   setPositionAsync: jest.fn().mockResolvedValue(undefined),
   setVolumeAsync: jest.fn().mockResolvedValue(undefined),
+  getStatusAsync: jest.fn().mockResolvedValue({ isLoaded: true, isPlaying: true }),
+  setOnPlaybackStatusUpdate: jest.fn(),
 });
 
 // Drain enough microtasks for the iter-7 eager preload to finish.
@@ -90,6 +94,7 @@ describe('useWhiteNoise', () => {
       s.setIsLoopingAsync.mockClear();
       s.setPositionAsync.mockClear();
       s.setVolumeAsync.mockClear();
+      s.getStatusAsync.mockClear();
     });
     (Audio.Sound.createAsync as jest.Mock).mockClear();
     (Audio.setAudioModeAsync as jest.Mock).mockClear();
@@ -358,5 +363,125 @@ describe('useWhiteNoise', () => {
         (sound.setVolumeAsync as jest.Mock).mock.calls.at(-1)?.[0];
       expect(lastCall).toBe(0.5);
     }
+  });
+  describe('failure and interruption handling', () => {
+    // Regression: an iOS interruption stops the sound without telling us, so
+    // `current` stayed set. The pill kept claiming to play, and because
+    // WhiteNoiseControl maps a tap on the active pill to stop(), recovery
+    // took two taps and read as broken.
+    it('clears current when a sound stops outside our control', async () => {
+      const { result, white } = await mountAndPreload();
+
+      await act(async () => {
+        await result.current.play('white');
+      });
+      expect(result.current.current).toBe('white');
+
+      // Fire the status callback expo-av installed, as an interruption would.
+      const onStatus = white.setOnPlaybackStatusUpdate.mock.calls[0][0];
+      await act(async () => {
+        onStatus({ isLoaded: true, isPlaying: false });
+      });
+
+      expect(result.current.current).toBeNull();
+    });
+
+    it('ignores status updates caused by our own transitions', async () => {
+      const { result, white } = await mountAndPreload();
+      const onStatus = white.setOnPlaybackStatusUpdate.mock.calls[0][0];
+
+      // A paused status arriving mid-switch must not null out the state that
+      // the in-flight transition is about to set.
+      white.pauseAsync.mockImplementationOnce(async () => {
+        onStatus({ isLoaded: true, isPlaying: false });
+      });
+
+      await act(async () => {
+        await result.current.play('white');
+      });
+      await act(async () => {
+        await result.current.play('pink');
+      });
+
+      expect(result.current.current).toBe('pink');
+    });
+
+    // Regression: restoring the volume in `finally` without stopping first
+    // turned a warm-up whose pause had failed into audible noise that the UI
+    // did not know about and stop() could not silence.
+    it('stops the sound after warm-up even when pausing failed', async () => {
+      (Audio.Sound.createAsync as jest.Mock).mockImplementationOnce(async () => {
+        const sound = createMockSound();
+        sound.pauseAsync.mockRejectedValueOnce(new Error('interrupted'));
+        createdSounds.push(sound);
+        return { sound };
+      });
+
+      renderHook(() => useWhiteNoise());
+      await drainPreload();
+
+      const white = createdSounds[0];
+      expect(white.stopAsync).toHaveBeenCalled();
+      // And the volume is still restored, so later taps are audible.
+      expect(white.setVolumeAsync).toHaveBeenLastCalledWith(0.5);
+    });
+
+    // Regression: a failed pause was swallowed, so play() started a second
+    // sound on top of one still looping, and stop() could only silence the
+    // newer one.
+    it('does not start a second sound when the old one cannot be silenced', async () => {
+      const { result, white, pink } = await mountAndPreload();
+
+      await act(async () => {
+        await result.current.play('white');
+      });
+
+      white.pauseAsync.mockRejectedValueOnce(new Error('pause failed'));
+      white.stopAsync.mockRejectedValueOnce(new Error('stop failed'));
+
+      await act(async () => {
+        await result.current.play('pink');
+      });
+
+      expect(pink.playAsync).not.toHaveBeenCalled();
+      expect(result.current.current).toBe('white');
+    });
+
+    it('falls back to stopAsync when pausing fails', async () => {
+      const { result, white, pink } = await mountAndPreload();
+
+      await act(async () => {
+        await result.current.play('white');
+      });
+
+      white.pauseAsync.mockRejectedValueOnce(new Error('pause failed'));
+
+      await act(async () => {
+        await result.current.play('pink');
+      });
+
+      expect(white.stopAsync).toHaveBeenCalled();
+      expect(pink.playAsync).toHaveBeenCalledTimes(1);
+      expect(result.current.current).toBe('pink');
+    });
+
+    it('restarts a type that is marked current but has gone silent', async () => {
+      const { result, pink } = await mountAndPreload();
+
+      await act(async () => {
+        await result.current.play('pink');
+      });
+      expect(pink.playAsync).toHaveBeenCalledTimes(1);
+
+      // Status says it is no longer playing, but `current` is still 'pink'.
+      pink.getStatusAsync.mockResolvedValueOnce({ isLoaded: true, isPlaying: false });
+
+      await act(async () => {
+        await result.current.play('pink');
+      });
+
+      expect(pink.playAsync).toHaveBeenCalledTimes(2);
+      expect(result.current.current).toBe('pink');
+    });
   });
 });

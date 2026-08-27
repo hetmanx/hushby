@@ -1,4 +1,4 @@
-import { renderHook, waitFor } from '@testing-library/react-native';
+import { renderHook, waitFor, act } from '@testing-library/react-native';
 import { mediaDevices } from 'react-native-webrtc';
 import { useChildStation } from '../useChildStation';
 import type { CameraFacing } from '../../types/settings';
@@ -99,36 +99,105 @@ describe('useChildStation camera facing', () => {
     });
   });
 
-  it('should switch in place when the preference changes mid-session', async () => {
-    const { result, rerender } = render({ facing: 'back', ready: true });
+  it('should flip the live track and report the new camera', async () => {
+    const { result } = render({ facing: 'back', ready: true });
     await waitFor(() => {
       expect(result.current.activeFacing).toBe('back');
     });
 
-    rerender({ facing: 'front', ready: true });
-
-    await waitFor(() => {
-      expect(result.current.activeFacing).toBe('front');
+    let next: CameraFacing | null = null;
+    await act(async () => {
+      next = await result.current.switchCamera();
     });
-    // Switched on the live track — no re-capture, so no renegotiation.
+
+    expect(next).toBe('front');
+    expect(result.current.activeFacing).toBe('front');
+    // Switched on the live track -- no re-capture, so no renegotiation.
     expect(mediaDevices.getUserMedia).toHaveBeenCalledTimes(1);
   });
 
-  it('should keep reporting the old camera when the hardware switch fails', async () => {
-    const { result, rerender } = render({ facing: 'back', ready: true });
+  it('should report null and keep the old camera when the switch fails', async () => {
+    const { result } = render({ facing: 'back', ready: true });
+    await waitFor(() => {
+      expect(result.current.activeFacing).toBe('back');
+    });
+
+    const stream = await firstStream();
+    stream.getVideoTracks()[0]._switchCamera.mockRejectedValueOnce(
+      new Error('camera busy'),
+    );
+
+    let next: CameraFacing | null = 'front';
+    await act(async () => {
+      next = await result.current.switchCamera();
+    });
+
+    expect(next).toBeNull();
+    expect(result.current.activeFacing).toBe('back');
+  });
+
+  // Regression: a failed switch used to wedge the flip button permanently.
+  // The caller derived its target from the persisted preference, so after a
+  // failure the next tap recomputed the same value, no prop changed, and the
+  // reconcile effect never re-ran. Every call must reach the hardware again.
+  it('should retry the hardware switch after a failure', async () => {
+    const { result } = render({ facing: 'back', ready: true });
     await waitFor(() => {
       expect(result.current.activeFacing).toBe('back');
     });
 
     const stream = await firstStream();
     const videoTrack = stream.getVideoTracks()[0];
-    videoTrack._switchCamera.mockRejectedValue(new Error('camera busy'));
+    videoTrack._switchCamera.mockRejectedValueOnce(new Error('camera busy'));
 
-    rerender({ facing: 'front', ready: true });
-
-    await waitFor(() => {
-      expect(videoTrack._switchCamera).toHaveBeenCalled();
+    await act(async () => {
+      await result.current.switchCamera();
     });
     expect(result.current.activeFacing).toBe('back');
+
+    await act(async () => {
+      await result.current.switchCamera();
+    });
+
+    expect(videoTrack._switchCamera).toHaveBeenCalledTimes(2);
+    expect(result.current.activeFacing).toBe('front');
+  });
+  // The hook is a pure mechanism: it never drives the camera off the
+  // preference prop. Reconciling a preference change is the screen's job
+  // (app/child/index.tsx), which owns the failure-revert that keeps a failed
+  // switch from wedging the retry.
+  it('should not auto-switch when the preference prop changes', async () => {
+    const { result, rerender } = render({ facing: 'back', ready: true });
+    await waitFor(() => {
+      expect(result.current.activeFacing).toBe('back');
+    });
+    const videoTrack = (await firstStream()).getVideoTracks()[0];
+
+    rerender({ facing: 'front', ready: true });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(videoTrack._switchCamera).not.toHaveBeenCalled();
+    expect(result.current.activeFacing).toBe('back');
+  });
+  // Regression: unmounting while getUserMedia was still in flight left the
+  // camera and mic running. stopStation() ran against a MediaService whose
+  // localStream was still null, so its stopCapture() was a no-op and the
+  // stream that arrived afterwards was never released.
+  it('should release the camera if unmounted mid-capture', async () => {
+    const { unmount } = render({ facing: 'back', ready: true });
+
+    unmount();
+
+    const stream = await firstStream();
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(stream.release).toHaveBeenCalled();
+    stream.getTracks().forEach((t: { stop: jest.Mock }) => {
+      expect(t.stop).toHaveBeenCalled();
+    });
   });
 });
