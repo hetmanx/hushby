@@ -59,7 +59,9 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
   android: {
     adaptiveIcon: {
       foregroundImage: './assets/adaptive-icon.png',
-      backgroundColor: '#0D1117',
+      // Matches the icon artwork's night sky, so the squircle sits on a
+      // continuous field once the launcher applies its own mask shape.
+      backgroundColor: '#1F4FA2',
     },
     edgeToEdgeEnabled: true,
     permissions: [
