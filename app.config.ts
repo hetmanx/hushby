@@ -10,14 +10,23 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
   userInterfaceStyle: 'dark',
   scheme: 'hushby',
   newArchEnabled: true,
-  splash: {
-    image: './assets/splash-icon.png',
-    resizeMode: 'contain',
-    backgroundColor: '#0D1117',
-  },
   plugins: [
     './plugins/withSwift5ExpoImage',
     './plugins/withAudioRouter',
+    [
+      // Replaces the deprecated top-level `splash` key. That legacy path
+      // stretched the image to fill the screen (aspect-fit); this renders it
+      // as a centred logo at imageWidth points over backgroundColor, which
+      // suits an icon-shaped mark. Pass enableFullScreenImage_legacy to get
+      // the old full-bleed behaviour back.
+      'expo-splash-screen',
+      {
+        image: './assets/splash-icon.png',
+        imageWidth: 220,
+        resizeMode: 'contain',
+        backgroundColor: '#0D1117',
+      },
+    ],
     [
       'expo-build-properties',
       {
