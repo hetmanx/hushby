@@ -47,7 +47,7 @@
     "@types/js-sha1": "^0.6.3",
     "@types/react": "~19.1.0",
     "babel-preset-expo": "^55.0.13",
-    "eslint": "^10.1.0",
+    "eslint": "^9.39.5",
     "eslint-config-expo": "^55.0.0",
     "jest": "^30.3.0",
     "jest-expo": "^55.0.11",
