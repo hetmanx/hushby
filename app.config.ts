@@ -12,6 +12,7 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
   newArchEnabled: true,
   plugins: [
     './plugins/withSwift5ExpoImage',
+    './plugins/withPodsDeploymentTarget',
     './plugins/withAudioRouter',
     [
       // Replaces the deprecated top-level `splash` key. That legacy path
