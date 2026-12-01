@@ -14,6 +14,7 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
     './plugins/withSwift5ExpoImage',
     './plugins/withPodsDeploymentTarget',
     './plugins/withAudioRouter',
+    './plugins/withSceneLifecycle',
     [
       // Replaces the deprecated top-level `splash` key. That legacy path
       // stretched the image to fill the screen (aspect-fit); this renders it
